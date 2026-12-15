@@ -140,6 +140,8 @@ cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
 export PS1='macplus:\w# '
+[ -r /mnt/.profile ] && . /mnt/.profile
+[ -r /mnt/profile ] && . /mnt/profile
 PRO
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # The networking set's disk 2: the root above (rootfs-net: no longer a
