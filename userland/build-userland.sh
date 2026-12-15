@@ -135,13 +135,13 @@ sed -n 1,3p /proc/meminfo
 RC
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
-[ -n "$NET" ] && echo "mount -t macfat auto /mnt 2>/dev/null && echo 'FAT SCSI disk mounted on /mnt.'" >> $R/etc/rc
+[ -n "$NET" ] && echo "mount -t macfat auto /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
 export PS1='macplus:\w# '
-[ -r /mnt/.profile ] && . /mnt/.profile
-[ -r /mnt/profile ] && . /mnt/profile
+[ "$PWD" = "/" ] && cd "$HOME"
+[ -r /root/profile ] && . /root/profile
 PRO
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # The networking set's disk 2: the root above (rootfs-net: no longer a
