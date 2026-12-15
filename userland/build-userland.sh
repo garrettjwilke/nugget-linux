@@ -35,7 +35,7 @@ echo "busybox per-process RAM: $per bytes (data + bss + stack)"
 [ "$per" -le 31744 ] || echo "WARNING: busybox needs a 64 KB block per process now ($per bytes)"
 
 R=$W/rootfs$SFX
-rm -rf $R && mkdir -p $R/{bin,sbin,etc,proc,dev,root,tmp}
+rm -rf $R && mkdir -p $R/{bin,sbin,etc,proc,dev,root,tmp,mnt}
 cp busybox_unstripped $R/bin/busybox
 while read -r p; do
   case "$p" in ""|/bin/busybox) continue;; esac
@@ -135,6 +135,7 @@ sed -n 1,3p /proc/meminfo
 RC
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
+[ -n "$NET" ] && echo "mount -t macfat auto /mnt 2>/dev/null && echo 'FAT SCSI disk mounted on /mnt.'" >> $R/etc/rc
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin

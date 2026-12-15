@@ -155,6 +155,7 @@ int main(void)
 	kill(-1, SIGTERM);
 	sleep(1);
 	kill(-1, SIGKILL);
+	umount("/mnt");
 	sync();
 	/* the console back to text if the desktop left it in graphics (not to
 	 * switch off: its notice stays up until the power goes) */
