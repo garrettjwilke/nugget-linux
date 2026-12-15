@@ -265,10 +265,10 @@ index dd00438ef..bec22615a 100644
  			 current->comm, task_pid_nr(current),
 diff --git a/arch/m68k/68000/macplus/radius.c b/arch/m68k/68000/macplus/radius.c
 new file mode 100644
-index 000000000..7392b4f94
+index 000000000..fba5b770c
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/radius.c
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,323 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Open-source driver for the Radius Accelerator 16 (Macintosh SE).
@@ -476,8 +476,19 @@ index 000000000..7392b4f94
 +	    radius_safe_read32(RADIUS_ROM_BASE + 8, &id) &&
 +	    (id & RADIUS_ROM_ID_MASK) == RADIUS_ROM_ID_RA) {
 +		radius_present = true;
-+		copy_pstr(radius_rom_date, sizeof(radius_rom_date), RADIUS_ROM_BASE + 0x0E);
++		{
++			const volatile u8 *dp = (const volatile u8 *)(RADIUS_ROM_BASE + 0x0E);
++			int i;
++			for (i = 0; i < 8; i++)
++				radius_rom_date[i] = (dp[i] >= 0x20 && dp[i] <= 0x7e) ? (char)dp[i] : ' ';
++			radius_rom_date[8] = '\0';
++		}
 +		copy_pstr(radius_rom_name, sizeof(radius_rom_name), RADIUS_ROM_BASE + 0x36);
++		{
++			char *typo = strstr(radius_rom_name, "Accellerator");
++			if (typo)
++				memmove(typo + 5, typo + 6, strlen(typo + 6) + 1);
++		}
 +	}
 +
 +	/* Probe optional MC68881 FPU */
@@ -707,7 +718,7 @@ index 000000000..ee8b9fd49
 +
 +#endif /* _ASM_M68K_RADIUS_H */
 diff --git a/arch/m68k/kernel/setup_no.c b/arch/m68k/kernel/setup_no.c
-index e0c44fdcb..8ff4a68ff 100644
+index e0c44fdcb..f45d00523 100644
 --- a/arch/m68k/kernel/setup_no.c
 +++ b/arch/m68k/kernel/setup_no.c
 @@ -37,6 +37,9 @@
@@ -720,7 +731,20 @@ index e0c44fdcb..8ff4a68ff 100644
  #include <asm/bootinfo.h>
  #include <asm/irq.h>
  #include <asm/machdep.h>
-@@ -181,9 +184,15 @@ static int show_cpuinfo(struct seq_file *m, void *v)
+@@ -79,8 +82,12 @@ void (*mach_halt)(void);
+  * headers. We default to the standard 68000 value here.
+  */
+ #ifndef CPU_INSTR_PER_JIFFY
++#ifdef CONFIG_MACPLUS_RADIUS16
++#define	CPU_INSTR_PER_JIFFY	8
++#else
+ #define	CPU_INSTR_PER_JIFFY	16
+ #endif
++#endif
+ 
+ void __init setup_arch(char **cmdline_p)
+ {
+@@ -181,9 +188,15 @@ static int show_cpuinfo(struct seq_file *m, void *v)
  	char *cpu, *mmu, *fpu;
  	u_long clockfreq;
  
