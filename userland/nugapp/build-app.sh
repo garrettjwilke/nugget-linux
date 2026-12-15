@@ -16,8 +16,15 @@ D=$(dirname "$0")
 # (memcpy, memmove, memset by hand, ahead of uClibc's: assembled apart,
 # without the app's CFLAGS -- FrogSurf's -include is C)
 STR=/tmp/str68000-$$.o
-${CROSS}gcc -m68000 -c -o $STR $D/../str68000.S
-${CROSS}gcc --sysroot=$W/sysroot-bb -I$D $CFLAGS -Os -m68000 -msep-data -fno-common \
+if [ -n "$RADIUS" ] && [ -n "$FPU" ]; then
+  CPU_CFLAGS="-m68020 -m68881"
+elif [ -n "$RADIUS" ]; then
+  CPU_CFLAGS="-m68020 -msoft-float"
+else
+  CPU_CFLAGS="-m68000"
+fi
+${CROSS}gcc $CPU_CFLAGS -c -o $STR $D/../str68000.S
+${CROSS}gcc --sysroot=$W/sysroot-bb -I$D $CFLAGS -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 \
   -o "$OUT" "$@" $D/nugapp.c $STR

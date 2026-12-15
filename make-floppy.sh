@@ -64,7 +64,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e RADIUS=${RA
   /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
   W=/home/build/work
   if [ -n "$NET" ]; then
-    D=$W/rootfs-desktop
+    D=$W/rootfs-desktop${RADIUS:+-radius}
     # (NUGDESK_TEST=file, under floppy/: a test, never a release -- the
     # desktop started at the login, driven by that script, NUGDESK_SCRIPT
     # in nugdesk.c: deterministic in MAME, whose ADB mouse is not)
@@ -81,7 +81,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e RADIUS=${RA
     rm -rf $A && mkdir -p $A/Applications $A/Games
     B=/userland/nugapp/build-app.sh N=/userland/nugapp
     /userland/nugdesk-fonts.sh /tmp	# (Scribble'"'"'s text: font6x13.h)
-    $B $A/Applications/Calculator $N/calculator.c
+    FPU=${RADIUS:+1} $B $A/Applications/Calculator $N/calculator.c
     STACK=6144 $B $A/Applications/NugIRC $N/nugirc.c
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/NugMUD $N/nugmud.c
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
@@ -112,7 +112,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e RADIUS=${RA
     fi
     ls -l $A/Applications $A/Games | grep -v total
   else
-    /scripts/mkimage.sh $W/rootfs /out/image.bin
+    /scripts/mkimage.sh $W/rootfs${RADIUS:+-radius} /out/image.bin
     /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
   fi'
 cd floppy

@@ -1,3 +1,65 @@
+diff --git a/arch/m68k/68000/Makefile b/arch/m68k/68000/Makefile
+index a3e6a4f39..2f6fb4ebb 100644
+--- a/arch/m68k/68000/Makefile
++++ b/arch/m68k/68000/Makefile
+@@ -24,3 +24,6 @@ obj-$(CONFIG_UCSIMM)	+= ucsimm.o
+ obj-$(CONFIG_UCDIMM)	+= ucsimm.o
+ 
+ obj-y			+= head.o
++
++AFLAGS_REMOVE_entry.o += $(if $(CONFIG_MACPLUS_RADIUS16),-msoft-float,)
++AFLAGS_entry.o += $(if $(CONFIG_MACPLUS_RADIUS16),-m68881,)
+diff --git a/arch/m68k/68000/entry.S b/arch/m68k/68000/entry.S
+index 0d3cbeded..18bcf4bd1 100644
+--- a/arch/m68k/68000/entry.S
++++ b/arch/m68k/68000/entry.S
+@@ -236,6 +236,23 @@ ENTRY(resume)
+ 	movel	%usp,%a3			/* save usp */
+ 	movel	%a3,%a0@(TASK_THREAD+THREAD_USP)
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++	tstb	radius_has_fpu
++	jeq	.Lno_fpu_switch
++	fsave	%a0@(TASK_THREAD+THREAD_FPSTATE)
++	tstb	%a0@(TASK_THREAD+THREAD_FPSTATE)
++	jeq	.Lno_fpu_save
++	fmovemx	%fp0-%fp7,%a0@(TASK_THREAD+THREAD_FPREG)
++	fmoveml	%fpcr/%fpsr/%fpiar,%a0@(TASK_THREAD+THREAD_FPCNTL)
++.Lno_fpu_save:
++	tstb	%a1@(TASK_THREAD+THREAD_FPSTATE)
++	jeq	.Lno_fpu_restore
++	fmoveml	%a1@(TASK_THREAD+THREAD_FPCNTL),%fpcr/%fpsr/%fpiar
++	fmovemx	%a1@(TASK_THREAD+THREAD_FPREG),%fp0-%fp7
++.Lno_fpu_restore:
++	frestore %a1@(TASK_THREAD+THREAD_FPSTATE)
++.Lno_fpu_switch:
++#endif
+ 	movel	%a1@(TASK_THREAD+THREAD_USP),%a3 /* restore user stack */
+ 	movel	%a3,%usp
+ 	movel	%a1@(TASK_THREAD+THREAD_KSP),%sp /* restore new thread stack */
+@@ -243,3 +260,22 @@ ENTRY(resume)
+ 	movew	%a1@(TASK_THREAD+THREAD_SR),%sr	/* restore thread status reg */
+ 	rts
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++/* Reset MC68881 to NULL idle state. */
++ENTRY(radius_fpu_reset)
++	clrl	%sp@-
++	frestore %sp@+
++	rts
++
++/* Save live MC68881 state into struct thread_struct *t without disturbing caller. */
++ENTRY(radius_fpu_save)
++	movel	%sp@(4),%a0
++	fsave	%a0@(THREAD_FPSTATE)
++	tstb	%a0@(THREAD_FPSTATE)
++	jeq	1f
++	fmovemx	%fp0-%fp7,%a0@(THREAD_FPREG)
++	fmoveml	%fpcr/%fpsr/%fpiar,%a0@(THREAD_FPCNTL)
++	frestore %a0@(THREAD_FPSTATE)
++1:	rts
++#endif
++
 diff --git a/arch/m68k/68000/head.S b/arch/m68k/68000/head.S
 index 71af95c4d..bec52162a 100644
 --- a/arch/m68k/68000/head.S
@@ -36,7 +98,7 @@ index 7d145a0dc..46c3a4db0 100644
  obj-$(CONFIG_NET) += sound.o sndfill.o
  obj-$(CONFIG_INPUT) += keyboard.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
-index 31ffb7a64..4875c24e0 100644
+index 31ffb7a64..d86bdd7cb 100644
 --- a/arch/m68k/68000/macplus/config.c
 +++ b/arch/m68k/68000/macplus/config.c
 @@ -22,6 +22,9 @@
@@ -49,6 +111,23 @@ index 31ffb7a64..4875c24e0 100644
  
  extern void legacy_timer_tick(unsigned long ticks);
  extern void macplus_early_traps(void);
+@@ -232,14 +235,14 @@ static irqreturn_t macplus_via_isr(int irq, void *dev_id)
+ 			VIA_T1LH = (T1_LATCH_OF(t1_latched) >> 8) & 0xff;
+ 		}
+ 	}
+-	if (IS_ENABLED(CONFIG_INPUT) && macplus_adb && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
+-		macplus_adb_poll();
+ 	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR)) {
+ 		if (macplus_adb)
+ 			macplus_adb_interrupt();	/* (the SE, the Classic) */
+ 		else
+ 			macplus_kbd_interrupt();	/* SR access clears the flag */
+ 	}
++	if (IS_ENABLED(CONFIG_INPUT) && macplus_adb && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
++		macplus_adb_poll();
+ 	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_T2))
+ 		macplus_kbd_t2();		/* (the keyboard's turnaround) */
+ 	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
 @@ -297,6 +300,9 @@ static struct console macplus_early_console = {
  static void macplus_reset(void)
  {
@@ -263,12 +342,38 @@ index dd00438ef..bec22615a 100644
  	if (!(sr & 0x2000) && current->mm)
  		pr_emerg("%s[%d]: code 0x%08lx-0x%08lx data 0x%08lx-0x%08lx brk 0x%08lx\n",
  			 current->comm, task_pid_nr(current),
+diff --git a/arch/m68k/68000/macplus/keyboard.c b/arch/m68k/68000/macplus/keyboard.c
+index 1c1bc8e76..860c0132f 100644
+--- a/arch/m68k/68000/macplus/keyboard.c
++++ b/arch/m68k/68000/macplus/keyboard.c
+@@ -477,9 +477,10 @@ void macplus_adb_interrupt(void)
+ 			adb_last_talk = adb_sent;
+ 			adb_poll_cmd = adb_sent;
+ 			adb_reply[0] = adb_sent;
+-		} else		/* (/INT asserted: an autopoll reply came first --
+-				 * its first byte lost, the shift register out) */
++		} else {	/* (/INT asserted: autopoll collision -- discard shifted reply) */
+ 			adb_reply[0] = adb_last_talk;
++			adb_timeout = true;
++		}
+ 		adb_state = ADB_READING;
+ 		adb_len = 1;
+ 		VIA_ACR &= ~ACR_SR_OUT;
+@@ -536,6 +537,8 @@ void macplus_adb_poll(void)
+ 
+ 	if (!macplus_adb || adb_state != ADB_IDLE)
+ 		return;
++	if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
++		return;
+ 	turn ^= 1;
+ 	adb_start(ADB_TALK0(turn ? 3 : 2));
+ }
 diff --git a/arch/m68k/68000/macplus/radius.c b/arch/m68k/68000/macplus/radius.c
 new file mode 100644
-index 000000000..fba5b770c
+index 000000000..e39141f4a
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/radius.c
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,325 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Open-source driver for the Radius Accelerator 16 (Macintosh SE).
@@ -493,6 +598,8 @@ index 000000000..fba5b770c
 +
 +	/* Probe optional MC68881 FPU */
 +	radius_has_fpu = radius_probe_fpu();
++	if (radius_has_fpu)
++		radius_fpu_reset();
 +
 +	/* Enable 32 KB external SRAM cache (if present) and 68020 I-cache */
 +	if (radius_present)
@@ -674,10 +781,10 @@ index 2731f07e7..21f630664 100644
  		"nop\n\t"
 diff --git a/arch/m68k/include/asm/radius.h b/arch/m68k/include/asm/radius.h
 new file mode 100644
-index 000000000..ee8b9fd49
+index 000000000..9f6fc17f9
 --- /dev/null
 +++ b/arch/m68k/include/asm/radius.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,42 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Radius Accelerator 16 (Macintosh SE) hardware definitions and driver API.
@@ -714,9 +821,60 @@ index 000000000..ee8b9fd49
 +unsigned long radius_cache_suspend(void);
 +void radius_cache_resume(unsigned long state);
 +void radius_prepare_reset(void);
++struct thread_struct;
++asmlinkage void radius_fpu_reset(void);
++asmlinkage void radius_fpu_save(struct thread_struct *t);
 +#endif
 +
 +#endif /* _ASM_M68K_RADIUS_H */
+diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
+index ad7e6e678..ae3dfaf9b 100644
+--- a/arch/m68k/kernel/process.c
++++ b/arch/m68k/kernel/process.c
+@@ -35,6 +35,9 @@
+ #include <linux/elfcore.h>
+ 
+ #include <asm/traps.h>
++#ifdef CONFIG_MACPLUS_RADIUS16
++#include <asm/radius.h>
++#endif
+ #include <asm/machdep.h>
+ #include <asm/setup.h>
+ 
+@@ -106,6 +109,9 @@ void flush_thread(void)
+ 		unsigned long zero = 0;
+ 		asm volatile("frestore %0": :"m" (zero));
+ 	}
++#elif defined(CONFIG_MACPLUS_RADIUS16)
++	if (radius_has_fpu)
++		radius_fpu_reset();
+ #endif
+ }
+ 
+@@ -175,6 +181,9 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+ 		frame->sw.d7 = (unsigned long)args->fn_arg;
+ 		frame->sw.retpc = (unsigned long)ret_from_kernel_thread;
+ 		p->thread.usp = 0;
++#ifdef CONFIG_MACPLUS_RADIUS16
++		p->thread.fpstate[0] = 0;
++#endif
+ 		return 0;
+ 	}
+ 	memcpy(frame, container_of(current_pt_regs(), struct fork_frame, regs),
+@@ -186,6 +195,13 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+ 	if (clone_flags & CLONE_SETTLS)
+ 		task_thread_info(p)->tp_value = tls;
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++	if (radius_has_fpu)
++		radius_fpu_save(&p->thread);
++	else
++		p->thread.fpstate[0] = 0;
++#endif
++
+ #ifdef CONFIG_FPU
+ 	if (!FPU_IS_EMU) {
+ 		/* Copy the current fpu state */
 diff --git a/arch/m68k/kernel/setup_no.c b/arch/m68k/kernel/setup_no.c
 index e0c44fdcb..f45d00523 100644
 --- a/arch/m68k/kernel/setup_no.c

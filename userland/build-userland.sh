@@ -7,7 +7,9 @@ BB_VER=1.36.1
 CROSS=m68k-macplus-uclinux-uclibc-
 U=/userland
 W=/home/build/work
-SFX=${NET:+-net}
+SFX=${NET:+-net}${RADIUS:+-radius}
+CPU_CFLAGS=${RADIUS:+-m68020 -msoft-float}
+CPU_CFLAGS=${CPU_CFLAGS:--m68000}
 FRAGS="$U/busybox-nommu-base.config $U/macplus.frag"
 if [ -n "$NET" ]; then FRAGS="$FRAGS $U/macplus-net.frag"; else FRAGS="$FRAGS $U/macplus-single.frag"; fi
 mkdir -p ~/src
@@ -21,6 +23,10 @@ patch -s -p1 < $U/busybox-ls.patch
 # the resolver -- 8 KB, the single disk's last room (see the patch)
 patch -s -p1 < $U/busybox-mount-nonfs.patch
 /src/linux/scripts/kconfig/merge_config.sh -m -Q -O . $FRAGS >/dev/null
+if [ -n "$RADIUS" ]; then
+  sed -i 's/^CONFIG_EXTRA_CFLAGS=.*/CONFIG_EXTRA_CFLAGS="-msep-data -fno-common -m68020 -msoft-float"/' .config
+  sed -i 's/^CONFIG_EXTRA_LDFLAGS="\(.*\)"/CONFIG_EXTRA_LDFLAGS="\1 -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3"/' .config
+fi
 yes "" | make ARCH=m68k CROSS_COMPILE=$CROSS oldconfig >/dev/null
 make ARCH=m68k CROSS_COMPILE=$CROSS -j$(nproc) busybox_unstripped busybox.links 2>&1 | grep -E "error|Error" || true
 file busybox_unstripped | grep -q BFLT || { file busybox_unstripped; echo "not bFLT"; exit 1; }
@@ -45,7 +51,7 @@ done < busybox.links
 # good), which mounts /proc and /tmp, runs /etc/rc, and keeps a shell on
 # tty1 and askfirst on the modem port
 rm -f $R/sbin/init $R/linuxrc
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/sbin/init $U/nuginit.c
 rm -f $R/sbin/init.gdb
@@ -54,7 +60,7 @@ $FLTHDR -s 2048 $R/sbin/init >/dev/null
 # (libgcc's divide and multiply call each other with 16-bit branches: all
 # in at once, as in desktop/Makefile.nugget), with BusyBox's small C library
 # (the toolchain's own has threads: 55 KB, against 5.5)
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch $U/fetch.c
 rm -f $R/bin/fetch.gdb
@@ -62,27 +68,34 @@ $FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
 # sntp: the time from a time server, for the desktop's Settings (sntp.c):
 # the network set's only
 if [ -n "$NET" ]; then
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/sntp $U/sntp.c
   rm -f $R/bin/sntp.gdb
   $FLTHDR -s 4096 $R/bin/sntp >/dev/null
 fi
+if [ -n "$RADIUS" ]; then
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -O2 -m68020 -m68881 -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -o $R/bin/fputest $U/fputest.c
+  rm -f $R/bin/fputest.gdb
+  $FLTHDR -s 4096 $R/bin/fputest >/dev/null
+fi
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
 # askfirst: the modem port's shell only on Enter (see askfirst.c), as fetch
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -o $R/bin/askfirst $U/askfirst.c
 rm -f $R/bin/askfirst.gdb
 $FLTHDR -s 1024 $R/bin/askfirst >/dev/null
 # fdcopy: nuggetinstall's one-drive copy (see fdcopy.c), as askfirst
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -o $R/bin/fdcopy $U/fdcopy.c
 rm -f $R/bin/fdcopy.gdb
 $FLTHDR -s 2048 $R/bin/fdcopy >/dev/null
 # evtest: what the mouse/keyboard report (no C library, so about 1 KB)
-${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
+${CROSS}gcc -Os $CPU_CFLAGS -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
 rm -f $R/bin/evtest.gdb
 $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 # nugdesk (nugdesk.c, -DMACPLUS): the desktop in one program that draws
@@ -93,7 +106,7 @@ $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 build_nugdesk() {
   /userland/nugdesk-fonts.sh /tmp
   ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS $3 $NUGDESK_CFLAGS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
-    -Os -m68000 -msep-data -fno-common \
+    -Os $CPU_CFLAGS -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c \
     $U/str68000.S $U/draw68000.S	# (memcpy... and its fills' and text's rows by hand)
@@ -150,7 +163,7 @@ echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 if [ -n "$NET" ]; then
   /hfs/build-hfs.sh $R		# Mac (HFS) disks: hmount, hls, hcopy ...
   echo net > $R/etc/disk2
-  D=$W/rootfs-desktop
+  D=$W/rootfs-desktop${RADIUS:+-radius}
   rm -rf $D && cp -a $R $D
   # nugdesk, the Lisa's desktop too (Nano-X's no longer: 2026-12-04): it
   # keeps the command-line HFS tools (Floppy Saver is floppysaver's work).
