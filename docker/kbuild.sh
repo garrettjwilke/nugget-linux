@@ -11,6 +11,7 @@ if [ -n "$NET" ] && [ -n "$HDROOT" ]; then V=-nethd; F="macplus_net.config macpl
 elif [ -n "$NET" ]; then V=-net; F=macplus_net.config
 elif [ -n "$DOOM" ]; then V=-doom; F=macplus_doom.config
 else V=; F=; fi
+if [ -n "$RADIUS" ]; then V="${V}-radius"; F="${F:+$F }macplus_radius.config"; fi
 D=macplus_defconfig
 # LISA=1: the Lisa's kernel, in its own tree
 if [ -n "$LISA" ]; then V=-lisa; F=; D=lisa_defconfig; fi

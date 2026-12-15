@@ -56,7 +56,7 @@ fi
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e RADIUS=${RADIUS:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
   set -e
   python3 -I /out/mklogo.py /out/asciilogo.txt > /src/linux/arch/m68k/68000/macplus/nugget_logo.h
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
@@ -129,31 +129,32 @@ if ls ../wallpapers 2>/dev/null | grep -qiE "\.(png|jpe?g)$"; then
   rm -rf build/wallpapers
   $PY -I mkwallpapers.py ../wallpapers build/wallpapers && ROMS="$ROMS --wallpapers build/wallpapers"
 fi
+PFX=nugget-68k${RADIUS:+-radius}
 if [ $WHAT = shell ]; then
-  mk nugget-68k-800k.dsk --stream base,,build/stream-base.bin
-  [ ! -f nugget-68k-800k-2.dsk ] || { echo "the shell disk no longer fits one floppy"; exit 1; }
-  FILES="nugget-68k-800k.dsk nugget-68k-800k.image"
+  mk ${PFX}-800k.dsk --stream base,,build/stream-base.bin
+  [ ! -f ${PFX}-800k-2.dsk ] || { echo "the shell disk no longer fits one floppy"; exit 1; }
+  FILES="${PFX}-800k.dsk ${PFX}-800k.image"
 else
   S="--stream desktop,DESKTOP,build/stream-desktop.bin"
   FILES="nugget-68k-apps.dsk nugget-68k-apps.image nugget-68k-games.dsk nugget-68k-games.image"
   if [ $WHAT != hd ]; then
     # (mkfloppy names disk 2 after disk 1: nugget-68k-2)
-    mk nugget-68k.dsk $S ${SPLIT:+--split $SPLIT}
-    mv nugget-68k.dsk nugget-68k-1.dsk && mv nugget-68k.image nugget-68k-1.image
-    FILES="nugget-68k-1.dsk nugget-68k-1.image nugget-68k-2.dsk nugget-68k-2.image $FILES"
+    mk ${PFX}.dsk $S ${SPLIT:+--split $SPLIT}
+    mv ${PFX}.dsk ${PFX}-1.dsk && mv ${PFX}.image ${PFX}-1.image
+    FILES="${PFX}-1.dsk ${PFX}-1.image ${PFX}-2.dsk ${PFX}-2.image $FILES"
   fi
   if [ $WHAT != set ]; then
     # (DOOM, if it's been built -- doom/make-doom-image.sh, from a WAD that
     # isn't ours to pass on: its own system, booted from the desktop's
     # "Boot into DOOM"; the disk then 10 MB)
     if [ -f ../doom/build/image.bin ]; then
-      mk nugget-68k-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
+      mk ${PFX}-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
     else
-      mk nugget-68k-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
+      mk ${PFX}-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
     fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
-    python3 -I mkhda.py nugget-68k-hd.dsk build/scsidrvr.bin nugget-68k-hd.hda
-    FILES="nugget-68k-hd.dsk nugget-68k-hd.hda $FILES"
+    python3 -I mkhda.py ${PFX}-hd.dsk build/scsidrvr.bin ${PFX}-hd.hda
+    FILES="${PFX}-hd.dsk ${PFX}-hd.hda $FILES"
   fi
   $PY -I mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
   NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-68k-games.dsk Games Games	# (DOOM: the hard disk's only)

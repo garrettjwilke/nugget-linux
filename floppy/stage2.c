@@ -600,6 +600,20 @@ static void gunzip_all(const u8 *in, u32 len, u8 *out, u32 out_total)
 static const u8 *unpack_in;
 static u32 unpack_len;
 
+#ifdef RADIUS16
+static inline void radius_flush_icache(void)
+{
+	/* movec %cacr, %d0; ori.l #8, %d0; movec %d0, %cacr (68020 opcodes) */
+	__asm__ __volatile__(
+		".short 0x4e7a, 0x0002\n\t"
+		"ori.l #8, %%d0\n\t"
+		".short 0x4e7b, 0x0002\n\t"
+		: : : "d0", "memory", "cc");
+}
+#else
+static inline void radius_flush_icache(void) {}
+#endif
+
 /* On our own stack (see take_over): unpack the image and start Linux. */
 static void __attribute__((__noreturn__, __noinline__, __used__)) unpack_and_start(void)
 {
@@ -617,6 +631,7 @@ static void __attribute__((__noreturn__, __noinline__, __used__)) unpack_and_sta
 		memcpy((void *)KERNEL_ADDR, (void *)COMP_FLOOR, raw_low);
 		memcpy((void *)(KERNEL_ADDR + raw_low), unpack_in, unpack_len - raw_low);
 		message(doom_start ? "STARTING DOOM" : "STARTING LINUX");
+		radius_flush_icache();
 		__asm__ __volatile__("jmp (%0)" : : "a"(KERNEL_ADDR));
 		__builtin_unreachable();
 	}
@@ -634,6 +649,7 @@ static void __attribute__((__noreturn__, __noinline__, __used__)) unpack_and_sta
 	bar_empty();
 	gunzip_all(unpack_in, unpack_len - 4, (u8 *)KERNEL_ADDR, size);
 	message("STARTING LINUX");
+	radius_flush_icache();
 	__asm__ __volatile__("jmp (%0)" : : "a"(KERNEL_ADDR));
 	__builtin_unreachable();
 }

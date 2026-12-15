@@ -1,0 +1,769 @@
+diff --git a/arch/m68k/68000/head.S b/arch/m68k/68000/head.S
+index 71af95c4d..bec52162a 100644
+--- a/arch/m68k/68000/head.S
++++ b/arch/m68k/68000/head.S
+@@ -81,6 +81,10 @@ _start:
+ #endif /* CONFIG_PILOT */
+ 
+ 	movew	#0x2700, %sr			/* disable all interrupts */
++#ifdef CONFIG_MACPLUS_RADIUS16
++	moveq	#0, %d0
++	movec	%d0, %vbr			/* ensure vectors at 0x000000 */
++#endif
+ 
+ /*****************************************************************************
+  * Setup PLL and wait for it to settle (in 68x328 cpu's).
+@@ -261,6 +265,11 @@ _clear_bss:
+  *****************************************************************************/
+ 	lea	init_thread_union,%a0
+ 	lea	THREAD_SIZE(%a0),%sp
++#ifdef CONFIG_MACPLUS_RADIUS16
++	movec	%cacr, %d0
++	oril	#0x0008, %d0			/* clear 68020 I-cache */
++	movec	%d0, %cacr
++#endif
+ 	jsr	start_kernel			/* start Linux kernel */
+ _exit:
+ 	jmp	_exit				/* should never get here */
+diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
+index 7d145a0dc..46c3a4db0 100644
+--- a/arch/m68k/68000/macplus/Makefile
++++ b/arch/m68k/68000/macplus/Makefile
+@@ -1,4 +1,5 @@
+ obj-y += config.o ints.o early.o fault.o
++obj-$(CONFIG_MACPLUS_RADIUS16) += radius.o
+ # (sound: the networking kernels; the single disk has no room)
+ obj-$(CONFIG_NET) += sound.o sndfill.o
+ obj-$(CONFIG_INPUT) += keyboard.o
+diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
+index 31ffb7a64..4875c24e0 100644
+--- a/arch/m68k/68000/macplus/config.c
++++ b/arch/m68k/68000/macplus/config.c
+@@ -22,6 +22,9 @@
+ #include <asm/machdep.h>
+ #include <asm/irq_regs.h>
+ #include <asm/macplus.h>
++#ifdef CONFIG_MACPLUS_RADIUS16
++#include <asm/radius.h>
++#endif
+ 
+ extern void legacy_timer_tick(unsigned long ticks);
+ extern void macplus_early_traps(void);
+@@ -297,6 +300,9 @@ static struct console macplus_early_console = {
+ static void macplus_reset(void)
+ {
+ 	local_irq_disable();
++#ifdef CONFIG_MACPLUS_RADIUS16
++	radius_prepare_reset();
++#endif
+ 	/*
+ 	 * RESET turns the ROM overlay back on, so RAM at our PC disappears.
+ 	 * The 68000 has already prefetched the jmp, so it still runs. (The
+@@ -540,8 +546,14 @@ void __init config_BSP(char *command, int len)
+ 		u16 rom = *(volatile u16 *)0x400008;
+ 
+ 		macplus_adb = rom != 0x0075;
++#ifdef CONFIG_MACPLUS_RADIUS16
++		pr_info("Apple Macintosh %s (ROM %04x), 68020 (Radius Accelerator 16) without MMU\n",
++			macplus_adb ? "SE or Classic" : "Plus", rom);
++		radius_init();
++#else
+ 		pr_info("Apple Macintosh %s (ROM %04x), 68000 without MMU\n",
+ 			macplus_adb ? "SE or Classic" : "Plus", rom);
++#endif
+ 	}
+ 	pr_info("macplus: serial time constant %u (%u ticks)\n",
+ 		macplus_scc_tc, macplus_scc_ticks);
+diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
+index 8df18b547..a7cbdc039 100644
+--- a/arch/m68k/68000/macplus/early.c
++++ b/arch/m68k/68000/macplus/early.c
+@@ -11,7 +11,12 @@
+  * enough that one nop is plenty, but keep it explicit. */
+ static inline void scc_delay(void)
+ {
++#ifdef CONFIG_MACPLUS_RADIUS16
++	/* Bus-paced delay via motherboard VIA read (>1.1 us for 8530 PCLK recovery) */
++	(void)VIA_IFR;
++#else
+ 	__asm__ __volatile__("nop");
++#endif
+ }
+ 
+ static void scc_a_write(u8 reg, u8 val)
+diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
+index 3c5facca4..a1b0fbb33 100644
+--- a/arch/m68k/68000/macplus/floppy.c
++++ b/arch/m68k/68000/macplus/floppy.c
+@@ -41,6 +41,9 @@
+ #include <uapi/linux/fd.h>
+ #include <uapi/linux/cdrom.h>
+ #include <asm/macplus.h>
++#ifdef CONFIG_MACPLUS_RADIUS16
++#include <asm/radius.h>
++#endif
+ #include <asm/macplus_scsi.h>
+ #ifdef CONFIG_MACPLUS_HDROOT
+ #include <linux/mtd/mtd.h>
+@@ -564,8 +567,17 @@ static int read_sectors(int unit, int track, int side, u16 want, u8 *buf)
+ 		iwm(Q6L);
+ 		sr = macplus_hard_irq_save();
+ 		mark = macplus_tick_mark();
++#ifdef CONFIG_MACPLUS_RADIUS16
++		{
++			unsigned long cstate = radius_cache_suspend();
++			r = macplus_iwm_read_track(slots, slotof, hweight16(todo),
++						   2 * ns + 4, &bytes);
++			radius_cache_resume(cstate);
++		}
++#else
+ 		r = macplus_iwm_read_track(slots, slotof, hweight16(todo),
+ 					   2 * ns + 4, &bytes);
++#endif
+ 		macplus_tick_catchup(mark, (unsigned long)bytes * BYTE_VIA_TICKS);
+ 		macplus_hard_irq_restore(sr);
+ 		if (r == 2)
+@@ -711,16 +723,35 @@ static int write_trackside(int unit, u16 lost)
+ 		/* in two halves: MAME mangles a single write longer than a turn */
+ 		sr = macplus_hard_irq_save();
+ 		mark = macplus_tick_mark();
++#ifdef CONFIG_MACPLUS_RADIUS16
++		{
++			unsigned long cstate = radius_cache_suspend();
++			w = macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
++						  sizeof(sync_group)) ||
++			    macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
++						  sizeof(sync_group));
++			radius_cache_resume(cstate);
++		}
++#else
+ 		w = macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
+ 					  sizeof(sync_group)) ||
+ 		    macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
+ 					  sizeof(sync_group));
++#endif
+ 		macplus_tick_catchup(mark, ERASE_LEN(c_track) * BYTE_VIA_TICKS);
+ 		macplus_hard_irq_restore(sr);
+ 		if (!w) {
+ 			sr = macplus_hard_irq_save();
+ 			mark = macplus_tick_mark();
++#ifdef CONFIG_MACPLUS_RADIUS16
++			{
++				unsigned long cstate = radius_cache_suspend();
++				w = macplus_iwm_write_raw(wbuf, p - wbuf, p - wbuf);
++				radius_cache_resume(cstate);
++			}
++#else
+ 			w = macplus_iwm_write_raw(wbuf, p - wbuf, p - wbuf);
++#endif
+ 			macplus_tick_catchup(mark, (p - wbuf) * BYTE_VIA_TICKS);
+ 			macplus_hard_irq_restore(sr);
+ 		}
+diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
+index dd00438ef..bec22615a 100644
+--- a/arch/m68k/68000/macplus/ints.c
++++ b/arch/m68k/68000/macplus/ints.c
+@@ -358,6 +358,64 @@ EXC_STUB(7); EXC_STUB(8); EXC_STUB(9); EXC_STUB(10); EXC_STUB(11);
+  * Bus and address errors first lose their 8 extra bytes, leaving the plain
+  * SR + PC frame. From the kernel: report and panic.
+  */
++#ifdef CONFIG_MACPLUS_RADIUS16
++/*
++ * MC68020 exception frames always have SR at frame+0, PC at frame+2, and
++ * Format/Vector at frame+6. Collapse Format 0x2 (+4B), 0xA (+24B), or
++ * 0xB (+84B) into a clean 4-word Format 0x0 frame for user faults.
++ */
++asm(".globl macplus_exc_common\n"
++    "macplus_exc_common:\n"
++    "	move.w	#0x2700,%sr\n"
++    "	movem.l	%d0/%a0-%a1,-(%sp)\n"	/* 12 bytes: d0, a0, a1; +12=vec, +16=frame */
++    "	btst	#5,16(%sp)\n"		/* supervisor mode? */
++    "	bne	9f\n"
++    "	move.l	12(%sp),macplus_fault_vec\n"
++    "	clr.l	macplus_fault_addr\n"
++    "	move.w	22(%sp),%d0\n"		/* Format/Vector word */
++    "	lsr.w	#8,%d0\n"
++    "	lsr.w	#4,%d0\n"			/* d0 = format nibble */
++    "	cmp.w	#0x0a,%d0\n"
++    "	beq.s	.Lfmt_a\n"
++    "	cmp.w	#0x0b,%d0\n"
++    "	beq.s	.Lfmt_b\n"
++    "	cmp.w	#0x02,%d0\n"
++    "	beq.s	.Lfmt_2\n"
++    "	movem.l	(%sp)+,%d0/%a0-%a1\n"
++    "	addq.l	#4,%sp\n"			/* drop vector -> 4-word Format 0 frame */
++    "	jra	macplus_user_fault\n"
++    ".Lfmt_a:\n"
++    "	move.l	32(%sp),macplus_fault_addr\n"	/* frame+16 = DCFA */
++    "	moveq	#24,%d0\n"
++    "	bra.s	.Lcollapse\n"
++    ".Lfmt_b:\n"
++    "	move.l	32(%sp),macplus_fault_addr\n"	/* frame+16 = DCFA */
++    "	moveq	#84,%d0\n"
++    "	bra.s	.Lcollapse\n"
++    ".Lfmt_2:\n"
++    "	moveq	#4,%d0\n"
++    ".Lcollapse:\n"
++    "	lea	16(%sp),%a0\n"		/* src: original frame */
++    "	lea	0(%a0,%d0.w),%a1\n"	/* dst: shifted up by extra bytes */
++    "	move.w	6(%a0),%d0\n"
++    "	and.w	#0x0fff,%d0\n"		/* force Format 0x0 */
++    "	move.w	%d0,6(%a1)\n"
++    "	move.l	2(%a0),2(%a1)\n"
++    "	move.w	(%a0),(%a1)\n"
++    "	move.l	%a1,%a0\n"			/* a0 = new frame base */
++    "	move.l	8(%sp),%a1\n"		/* restore a1 */
++    "	move.l	(%sp),%d0\n"		/* restore d0 */
++    "	move.l	4(%sp),-(%a0)\n"		/* stash saved a0 just below new frame */
++    "	move.l	%a0,%sp\n"
++    "	move.l	(%sp)+,%a0\n"		/* restore a0; sp -> clean Format 0 frame */
++    "	jra	macplus_user_fault\n"
++    "9:	movem.l	(%sp)+,%d0/%a0-%a1\n"
++    "	lea	4(%sp),%a0\n"		/* the exception frame */
++    "	move.l	%a0,-(%sp)\n"
++    "	move.l	4(%sp),-(%sp)\n"	/* vector number */
++    "	jsr	macplus_exception_c\n"
++    "0:	bra.s	0b\n");
++#else
+ asm(".globl macplus_exc_common\n"
+     "macplus_exc_common:\n"
+     "	move.w	#0x2700,%sr\n"
+@@ -385,6 +443,7 @@ asm(".globl macplus_exc_common\n"
+     "	move.l	4(%sp),-(%sp)\n"	/* vector number */
+     "	jsr	macplus_exception_c\n"
+     "0:	bra.s	0b\n");
++#endif
+ 
+ static const char * const exc_names[] = {
+ 	[2] = "Bus error", [3] = "Address error", [4] = "Illegal instruction",
+@@ -398,6 +457,18 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
+ 	unsigned long pc, addr = 0;
+ 	u16 sr;
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++	sr = frame[0];
++	pc = ((unsigned long)frame[1] << 16) | frame[2];
++	if (vec <= 3 && ((frame[3] >> 12) == 0xA || (frame[3] >> 12) == 0xB)) {
++		addr = ((unsigned long)frame[8] << 16) | frame[9];
++		pr_emerg("%s: access 0x%08lx fmt=%x ssw=%04x sr=%04x pc=0x%08lx\n",
++			 exc_names[vec], addr, frame[3] >> 12, frame[5], sr, pc);
++	} else {
++		pr_emerg("%s: fmt=%x sr=%04x pc=0x%08lx\n",
++			 exc_names[vec], frame[3] >> 12, sr, pc);
++	}
++#else
+ 	if (vec <= 3) {
+ 		addr = ((unsigned long)frame[1] << 16) | frame[2];
+ 		sr = frame[4];
+@@ -409,6 +480,7 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
+ 		pc = ((unsigned long)frame[1] << 16) | frame[2];
+ 		pr_emerg("%s: sr=%04x pc=0x%08lx\n", exc_names[vec], sr, pc);
+ 	}
++#endif
+ 	if (!(sr & 0x2000) && current->mm)
+ 		pr_emerg("%s[%d]: code 0x%08lx-0x%08lx data 0x%08lx-0x%08lx brk 0x%08lx\n",
+ 			 current->comm, task_pid_nr(current),
+diff --git a/arch/m68k/68000/macplus/radius.c b/arch/m68k/68000/macplus/radius.c
+new file mode 100644
+index 000000000..7392b4f94
+--- /dev/null
++++ b/arch/m68k/68000/macplus/radius.c
+@@ -0,0 +1,312 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Open-source driver for the Radius Accelerator 16 (Macintosh SE).
++ *
++ * Hardware interface reverse-engineered from the Radius SE Accelerator v1.8
++ * ROM (1987):
++ *   - 64 KB ROM at 0xC80000 (header 0x55AAAA55, board ID 0x52410400)
++ *   - 32 KB external SRAM cache at 0x800000:
++ *       write (st 0x800000)   -> enable SRAM cache
++ *       read  (move.b 0x800000) -> disable SRAM cache
++ *   - Hardware 68000 fallback reset at 0x880000:
++ *       read  (move.b 0x880000) -> switch back to motherboard 68000 & reset
++ *   - MC68020 256-byte on-chip instruction cache via CACR (movec 0x002)
++ *   - Optional MC68881 FPU detected via Line-F fmove.l probe
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/string.h>
++#include <linux/irqflags.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/uaccess.h>
++#include <linux/delay.h>
++#include <asm/radius.h>
++#include <asm/traps.h>
++
++extern e_vector *_ramvec;
++
++bool radius_present;
++bool radius_has_fpu;
++
++static bool radius_sram_enabled;
++static char radius_rom_date[16];
++static char radius_rom_name[36];
++
++static inline u32 cacr_read(void)
++{
++	u32 v;
++
++	asm volatile("movec %%cacr, %0" : "=d"(v));
++	return v;
++}
++
++static inline void cacr_write(u32 v)
++{
++	asm volatile("movec %0, %%cacr" : : "d"(v) : "memory");
++}
++
++void radius_icache_flush(void)
++{
++	u32 v;
++
++	asm volatile(
++		"movec %%cacr, %0\n\t"
++		"ori.l #0x0008, %0\n\t"
++		"movec %0, %%cacr\n\t"
++		: "=&d"(v) : : "memory");
++}
++
++static void radius_sram_disable_raw(void)
++{
++	if (radius_present) {
++		(void)*(volatile u8 *)RADIUS_CACHE_REG;
++		radius_sram_enabled = false;
++	}
++}
++
++/*
++ * Enable the 32 KB external SRAM cache and prime every tag/data entry by
++ * reading 256 KB of contiguous RAM from 0x000000 (matching Radius ROM 0x0a62).
++ */
++static void radius_sram_enable_prime(void)
++{
++	unsigned long flags;
++	volatile u32 *p = (volatile u32 *)0x000000;
++	int i;
++
++	if (!radius_present)
++		return;
++	local_irq_save(flags);
++	*(volatile u8 *)RADIUS_CACHE_REG = 0xFF;
++	for (i = 0; i < 65536; i++)
++		(void)p[i];
++	radius_sram_enabled = true;
++	local_irq_restore(flags);
++}
++
++/*
++ * Suspend both 68020 I-cache and Radius 32 KB SRAM cache around timing-critical
++ * IWM floppy operations (mirroring Radius ROM 0x0b8c-0x0bbe).
++ */
++unsigned long radius_cache_suspend(void)
++{
++	u32 cacr = cacr_read();
++	unsigned long state = (cacr & 0xFFUL) | (radius_sram_enabled ? 0x100UL : 0);
++
++	cacr_write(cacr & ~M68020_CACR_E);
++	radius_sram_disable_raw();
++	return state;
++}
++
++void radius_cache_resume(unsigned long state)
++{
++	if ((state & 0x100UL) && radius_present) {
++		*(volatile u8 *)RADIUS_CACHE_REG = 0xFF;
++		radius_sram_enabled = true;
++	}
++	cacr_write((u32)(state & 0xFFUL) | M68020_CACR_C);
++}
++
++void radius_prepare_reset(void)
++{
++	radius_sram_disable_raw();
++	cacr_write(M68020_CACR_C);
++}
++
++/* Safe 32-bit read that catches a 68020 Bus Error on Vector 2. */
++static noinline bool __init radius_safe_read32(unsigned long addr, u32 *out)
++{
++	e_vector old_berr = _ramvec[2];
++	u32 val = 0;
++	int ok = 0;
++
++	asm volatile(
++		"	move.l	%%sp, %%a1\n"
++		"	lea	1f(%%pc), %%a0\n"
++		"	move.l	%%a0, (%3)\n"
++		"	move.l	(%2), %0\n"
++		"	moveq	#1, %1\n"
++		"	bra.s	2f\n"
++		"1:	move.l	%%a1, %%sp\n"
++		"	moveq	#0, %1\n"
++		"2:\n"
++		: "=d"(val), "=d"(ok)
++		: "a"(addr), "a"(&_ramvec[2])
++		: "a0", "a1", "memory", "cc");
++
++	_ramvec[2] = old_berr;
++	if (ok)
++		*out = val;
++	return ok != 0;
++}
++
++/* Safe MC68881 FPU probe (matching Radius ROM 0x0a90-0x0ad6). */
++static noinline bool __init radius_probe_fpu(void)
++{
++	e_vector old_fline = _ramvec[11];
++	e_vector old_proto = _ramvec[13];
++	int found = 0;
++
++	asm volatile(
++		"	move.l	%%sp, %%a1\n"
++		"	lea	1f(%%pc), %%a0\n"
++		"	move.l	%%a0, (%1)\n"
++		"	move.l	%%a0, (%2)\n"
++		"	moveq	#-1, %%d0\n"
++		"	.short	0xf200, 0x4000\n"	/* fmove.l %d0, %fp0 */
++		"	.short	0xf201, 0x6000\n"	/* fmove.l %fp0, %d1 */
++		"	addq.l	#1, %%d1\n"
++		"	bne.s	1f\n"
++		"	moveq	#0, %%d0\n"
++		"	.short	0xf200, 0x4000\n"	/* fmove.l %d0, %fp0 */
++		"	.short	0xf201, 0x6000\n"	/* fmove.l %fp0, %d1 */
++		"	tst.l	%%d1\n"
++		"	bne.s	1f\n"
++		"	moveq	#1, %0\n"
++		"	bra.s	2f\n"
++		"1:	move.l	%%a1, %%sp\n"
++		"	moveq	#0, %0\n"
++		"2:\n"
++		: "=&d"(found)
++		: "a"(&_ramvec[11]), "a"(&_ramvec[13])
++		: "d0", "d1", "a0", "a1", "memory", "cc");
++
++	_ramvec[11] = old_fline;
++	_ramvec[13] = old_proto;
++	return found != 0;
++}
++
++static void __init copy_pstr(char *dst, size_t max, unsigned long addr)
++{
++	const volatile u8 *p = (const volatile u8 *)addr;
++	size_t len = p[0];
++	size_t i;
++
++	if (len >= max)
++		len = max - 1;
++	for (i = 0; i < len; i++) {
++		u8 c = p[1 + i];
++
++		dst[i] = (c >= 0x20 && c <= 0x7e) ? (char)c : ' ';
++	}
++	while (len > 0 && dst[len - 1] == ' ')
++		len--;
++	dst[len] = '\0';
++}
++
++void __init radius_init(void)
++{
++	u32 magic = 0, id = 0;
++
++	/* Probe Radius Accelerator ROM at 0xC80000 */
++	if (radius_safe_read32(RADIUS_ROM_BASE, &magic) &&
++	    magic == RADIUS_ROM_MAGIC &&
++	    radius_safe_read32(RADIUS_ROM_BASE + 8, &id) &&
++	    (id & RADIUS_ROM_ID_MASK) == RADIUS_ROM_ID_RA) {
++		radius_present = true;
++		copy_pstr(radius_rom_date, sizeof(radius_rom_date), RADIUS_ROM_BASE + 0x0E);
++		copy_pstr(radius_rom_name, sizeof(radius_rom_name), RADIUS_ROM_BASE + 0x36);
++	}
++
++	/* Probe optional MC68881 FPU */
++	radius_has_fpu = radius_probe_fpu();
++
++	/* Enable 32 KB external SRAM cache (if present) and 68020 I-cache */
++	if (radius_present)
++		radius_sram_enable_prime();
++	cacr_write(M68020_CACR_E | M68020_CACR_C);
++
++	if (radius_present) {
++		pr_info("radius: %s (ROM %s, id %08x), 32 KB SRAM cache enabled, 68020 I-cache enabled, FPU: %s\n",
++			radius_rom_name[0] ? radius_rom_name : "Radius Accelerator 16",
++			radius_rom_date[0] ? radius_rom_date : "unknown",
++			id, radius_has_fpu ? "MC68881" : "none");
++	} else {
++		pr_info("radius: MC68020 active (Radius ROM not found at 0xC80000), 68020 I-cache enabled, FPU: %s\n",
++			radius_has_fpu ? "MC68881" : "none");
++	}
++}
++
++#ifdef CONFIG_PROC_FS
++static int radius_proc_show(struct seq_file *m, void *v)
++{
++	u32 cacr = cacr_read();
++
++	seq_printf(m, "Board:\t\t%s\n",
++		   radius_present ? (radius_rom_name[0] ? radius_rom_name : "Radius Accelerator 16")
++				  : "none (generic MC68020)");
++	if (radius_present)
++		seq_printf(m, "ROM date:\t%s\n", radius_rom_date);
++	seq_printf(m, "CPU:\t\tMC68020\n");
++	seq_printf(m, "FPU:\t\t%s\n", radius_has_fpu ? "MC68881" : "none");
++	seq_printf(m, "SRAM cache:\t%s\n",
++		   radius_present ? (radius_sram_enabled ? "on (32 KB)" : "off") : "n/a");
++	seq_printf(m, "68020 I-cache:\t%s (CACR=0x%08x)\n",
++		   (cacr & M68020_CACR_E) ? "on (256 B)" : "off", cacr);
++	seq_printf(m, "BogoMIPS:\t%lu.%02lu\n",
++		   (loops_per_jiffy * HZ) / 500000,
++		   ((loops_per_jiffy * HZ) / 5000) % 100);
++	return 0;
++}
++
++static int radius_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, radius_proc_show, NULL);
++}
++
++static ssize_t radius_proc_write(struct file *file, const char __user *ubuf,
++				 size_t count, loff_t *ppos)
++{
++	char buf[32];
++	size_t n = min(count, sizeof(buf) - 1);
++
++	if (copy_from_user(buf, ubuf, n))
++		return -EFAULT;
++	buf[n] = '\0';
++
++	if (!strncmp(buf, "sram=1", 6)) {
++		if (!radius_present)
++			return -ENODEV;
++		radius_sram_enable_prime();
++	} else if (!strncmp(buf, "sram=0", 6)) {
++		if (!radius_present)
++			return -ENODEV;
++		radius_sram_disable_raw();
++	} else if (!strncmp(buf, "icache=1", 8)) {
++		cacr_write(M68020_CACR_E | M68020_CACR_C);
++	} else if (!strncmp(buf, "icache=0", 8)) {
++		cacr_write(M68020_CACR_C);
++	} else if (!strncmp(buf, "flush", 5)) {
++		radius_icache_flush();
++		if (radius_present && radius_sram_enabled)
++			radius_sram_enable_prime();
++	} else if (!strncmp(buf, "fallback68000", 13)) {
++		if (!radius_present)
++			return -ENODEV;
++		local_irq_disable();
++		radius_prepare_reset();
++		(void)*(volatile u8 *)RADIUS_FALLBACK_REG;
++		for (;;)
++			;
++	} else {
++		return -EINVAL;
++	}
++	return count;
++}
++
++static const struct proc_ops radius_proc_ops = {
++	.proc_open	= radius_proc_open,
++	.proc_read	= seq_read,
++	.proc_write	= radius_proc_write,
++	.proc_lseek	= seq_lseek,
++	.proc_release	= single_release,
++};
++
++static int __init radius_proc_init(void)
++{
++	proc_create("radius", 0644, NULL, &radius_proc_ops);
++	return 0;
++}
++late_initcall(radius_proc_init);
++#endif /* CONFIG_PROC_FS */
+diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
+index 4ee0e7c0d..717deaba2 100644
+--- a/arch/m68k/Kconfig.machine
++++ b/arch/m68k/Kconfig.machine
+@@ -27,6 +27,16 @@ config MACPLUS
+ 	  MMU. The kernel is loaded by a Mac OS application, takes over the
+ 	  machine, and uses the modem port (SCC channel A) as its console.
+ 
++config MACPLUS_RADIUS16
++	bool "Radius Accelerator 16 (MC68020, 32 KB SRAM cache) for Macintosh SE"
++	depends on MACPLUS
++	help
++	  Build a dedicated MC68020 (-m68020 -msoft-float) kernel for a
++	  Macintosh SE equipped with a Radius Accelerator 16 card (16 MHz
++	  68020, 32 KB external SRAM cache at 0x800000, ROM at 0xC80000,
++	  optional MC68881 FPU). Exposes /proc/radius for status and cache
++	  control. Requires a 68020 CPU; do not use on stock 68000 Macs.
++
+ config MACPLUS_PROF
+ 	bool "Mac Plus sampling profiler (/proc/pcprof)"
+ 	depends on MACPLUS && PROC_FS
+diff --git a/arch/m68k/Makefile b/arch/m68k/Makefile
+index 4f10cdca4..c677432f2 100644
+--- a/arch/m68k/Makefile
++++ b/arch/m68k/Makefile
+@@ -37,7 +37,11 @@ cpuflags-$(CONFIG_M68040)	= -m68040
+ endif
+ cpuflags-$(CONFIG_M68030)	=
+ cpuflags-$(CONFIG_M68020)	=
++ifdef CONFIG_MACPLUS_RADIUS16
++cpuflags-$(CONFIG_M68000)	= -m68020 -msoft-float
++else
+ cpuflags-$(CONFIG_M68000)	= -m68000 -mstrict-align -fno-store-merging
++endif
+ cpuflags-$(CONFIG_M5441x)	= $(call cc-option,-mcpu=54455,-mcfv4e)
+ cpuflags-$(CONFIG_M54xx)	= $(call cc-option,-mcpu=5475,-m5200)
+ cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
+diff --git a/arch/m68k/configs/macplus_radius.config b/arch/m68k/configs/macplus_radius.config
+new file mode 100644
+index 000000000..89ce8a8db
+--- /dev/null
++++ b/arch/m68k/configs/macplus_radius.config
+@@ -0,0 +1 @@
++CONFIG_MACPLUS_RADIUS16=y
+diff --git a/arch/m68k/include/asm/cacheflush_no.h b/arch/m68k/include/asm/cacheflush_no.h
+index 2731f07e7..21f630664 100644
+--- a/arch/m68k/include/asm/cacheflush_no.h
++++ b/arch/m68k/include/asm/cacheflush_no.h
+@@ -7,6 +7,9 @@
+  */
+ #include <linux/mm.h>
+ #include <asm/mcfsim.h>
++#ifdef CONFIG_MACPLUS_RADIUS16
++#include <asm/radius.h>
++#endif
+ 
+ #define flush_cache_all()			__flush_cache_all()
+ #define flush_dcache_range(start, len)		__flush_dcache_all()
+@@ -16,7 +19,9 @@ void mcf_cache_push(void);
+ 
+ static inline void __clear_cache_all(void)
+ {
+-#ifdef CACHE_INVALIDATE
++#ifdef CONFIG_MACPLUS_RADIUS16
++	radius_icache_flush();
++#elif defined(CACHE_INVALIDATE)
+ 	__asm__ __volatile__ (
+ 		"movec	%0, %%CACR\n\t"
+ 		"nop\n\t"
+@@ -39,7 +44,9 @@ static inline void __flush_cache_all(void)
+  */
+ static inline void __flush_icache_all(void)
+ {
+-#ifdef CACHE_INVALIDATEI
++#ifdef CONFIG_MACPLUS_RADIUS16
++	radius_icache_flush();
++#elif defined(CACHE_INVALIDATEI)
+ 	__asm__ __volatile__ (
+ 		"movec	%0, %%CACR\n\t"
+ 		"nop\n\t"
+diff --git a/arch/m68k/include/asm/radius.h b/arch/m68k/include/asm/radius.h
+new file mode 100644
+index 000000000..ee8b9fd49
+--- /dev/null
++++ b/arch/m68k/include/asm/radius.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Radius Accelerator 16 (Macintosh SE) hardware definitions and driver API.
++ *
++ * Register map reverse-engineered from Radius SE Accelerator v1.8 ROM:
++ *   0xC80000 - 64 KB Radius Accelerator ROM (magic 0x55AAAA55, id "RA\x04\x00")
++ *   0x800000 - Write (st): enable 32 KB external SRAM cache
++ *              Read  (move.b): disable 32 KB external SRAM cache
++ *   0x880000 - Read  (move.b): switch to motherboard 68000 and reset
++ */
++#ifndef _ASM_M68K_RADIUS_H
++#define _ASM_M68K_RADIUS_H
++
++#define RADIUS_ROM_BASE		0x00C80000UL
++#define RADIUS_ROM_MAGIC	0x55AAAA55UL
++#define RADIUS_ROM_ID_MASK	0xFFFF0000UL
++#define RADIUS_ROM_ID_RA	0x52410000UL	/* "RA" */
++
++#define RADIUS_CACHE_REG	0x00800000UL
++#define RADIUS_FALLBACK_REG	0x00880000UL
++
++#define M68020_CACR_E		0x00000001UL	/* Enable instruction cache */
++#define M68020_CACR_F		0x00000002UL	/* Freeze instruction cache */
++#define M68020_CACR_C		0x00000008UL	/* Clear instruction cache */
++
++#ifndef __ASSEMBLY__
++#include <linux/types.h>
++
++extern bool radius_present;
++extern bool radius_has_fpu;
++
++void radius_init(void);
++void radius_icache_flush(void);
++unsigned long radius_cache_suspend(void);
++void radius_cache_resume(unsigned long state);
++void radius_prepare_reset(void);
++#endif
++
++#endif /* _ASM_M68K_RADIUS_H */
+diff --git a/arch/m68k/kernel/setup_no.c b/arch/m68k/kernel/setup_no.c
+index e0c44fdcb..8ff4a68ff 100644
+--- a/arch/m68k/kernel/setup_no.c
++++ b/arch/m68k/kernel/setup_no.c
+@@ -37,6 +37,9 @@
+ #ifdef CONFIG_MACPLUS
+ #include <asm/macplus.h>
+ #endif
++#ifdef CONFIG_MACPLUS_RADIUS16
++#include <asm/radius.h>
++#endif
+ #include <asm/bootinfo.h>
+ #include <asm/irq.h>
+ #include <asm/machdep.h>
+@@ -181,9 +184,15 @@ static int show_cpuinfo(struct seq_file *m, void *v)
+ 	char *cpu, *mmu, *fpu;
+ 	u_long clockfreq;
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++	cpu = radius_present ? "MC68020 (Radius Accelerator 16)" : "MC68020";
++	mmu = "none";
++	fpu = radius_has_fpu ? "MC68881" : "none";
++#else
+ 	cpu = CPU_NAME;
+ 	mmu = "none";
+ 	fpu = "none";
++#endif
+ 	clockfreq = (loops_per_jiffy * HZ) * CPU_INSTR_PER_JIFFY;
+ 
+ 	seq_printf(m, "CPU:\t\t%s\n"
+diff --git a/arch/m68k/kernel/signal.c b/arch/m68k/kernel/signal.c
+index 66a757d42..37dc3ecaa 100644
+--- a/arch/m68k/kernel/signal.c
++++ b/arch/m68k/kernel/signal.c
+@@ -201,11 +201,16 @@ static inline int frame_extra_sizes(int f)
+ 
+ static inline void adjustformat(struct pt_regs *regs)
+ {
++#ifdef CONFIG_MACPLUS_RADIUS16
++	/* MC68020 four-word stack frame is Format 0x0 (0x4 is a Format Error). */
++	regs->format = 0x0;
++#else
+ 	/*
+ 	 * set format byte to make stack appear modulo 4, which it will
+ 	 * be when doing the rte
+ 	 */
+ 	regs->format = 0x4;
++#endif
+ }
+ 
+ static inline void save_a5_state(struct sigcontext *sc, struct pt_regs *regs)
+@@ -215,6 +220,9 @@ static inline void save_a5_state(struct sigcontext *sc, struct pt_regs *regs)
+ 
+ static inline void push_cache(unsigned long vaddr)
+ {
++#ifdef CONFIG_MACPLUS_RADIUS16
++	flush_icache_range(vaddr, vaddr + 8);
++#endif
+ }
+ 
+ #endif /* CONFIG_MMU */

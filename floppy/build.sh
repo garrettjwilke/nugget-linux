@@ -9,7 +9,7 @@ set -e
 cd /floppy
 P=m68k-macplus-uclinux-uclibc-
 K=/src/linux
-KO=/home/build/work/kbuild${NET:+-net}
+KO=/home/build/work/kbuild${NET:+-net}${RADIUS:+-radius}
 B=/floppy/build
 mkdir -p /tmp/fl $B
 rm -f $B/stream-*.bin
@@ -22,7 +22,7 @@ ${P}gcc -m68000 -c -o /tmp/fl/scsidrvr.o scsidrvr.S
 ${P}ld -Ttext=0 --oformat binary -o $B/scsidrvr.bin /tmp/fl/scsidrvr.o
 
 ${P}gcc -m68000 -mno-sep-data -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic \
-  -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables \
+  -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables ${RADIUS:+-DRADIUS16} \
   -D__KERNEL__ -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
   -I$K/include/uapi -I$K/arch/m68k/include/uapi -I$KO/arch/m68k/include/generated/uapi \
   -include $K/include/linux/compiler-version.h -include $K/include/linux/kconfig.h \
