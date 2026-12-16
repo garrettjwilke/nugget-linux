@@ -397,21 +397,22 @@ index 1c1bc8e76..d81fbf77b 100644
  	switch (adb_state) {
  	case ADB_IDLE:
  		x = VIA_SR;
-@@ -477,9 +492,11 @@ void macplus_adb_interrupt(void)
+@@ -477,9 +492,12 @@ void macplus_adb_interrupt(void)
  			adb_last_talk = adb_sent;
  			adb_poll_cmd = adb_sent;
  			adb_reply[0] = adb_sent;
 -		} else		/* (/INT asserted: an autopoll reply came first --
 -				 * its first byte lost, the shift register out) */
-+		} else {	/* (/INT asserted: autopoll collision -- discard shifted reply) */
++		} else {	/* (/INT asserted: autopoll collision -- discard mouse only; never drop keys) */
 +			adb_stat_coll++;
  			adb_reply[0] = adb_last_talk;
-+			adb_timeout = true;
++			if ((adb_last_talk >> 4) != 2)
++				adb_timeout = true;
 +		}
  		adb_state = ADB_READING;
  		adb_len = 1;
  		VIA_ACR &= ~ACR_SR_OUT;
-@@ -493,8 +510,10 @@ void macplus_adb_interrupt(void)
+@@ -493,8 +511,10 @@ void macplus_adb_interrupt(void)
  		x = VIA_SR;
  		if (!(status & ADB_CTLR_IRQ)) {
  			if (status == ADB_ST_EVEN && adb_len == 1) {
@@ -422,7 +423,7 @@ index 1c1bc8e76..d81fbf77b 100644
  				adb_srq = true;
  			} else {		/* (the end of the reply) */
  				adb_state = ADB_IDLE;
-@@ -533,13 +552,62 @@ void macplus_adb_interrupt(void)
+@@ -533,13 +553,62 @@ void macplus_adb_interrupt(void)
  void macplus_adb_poll(void)
  {
  	static u8 turn;
@@ -431,9 +432,9 @@ index 1c1bc8e76..d81fbf77b 100644
 -	if (!macplus_adb || adb_state != ADB_IDLE)
 +	if (!macplus_adb)
 +		return;
-+	/* Watchdog: recover if an ADB transfer ever stalls for >5 ticks */
++	/* Watchdog: recover if an ADB transfer ever stalls for >500ms */
 +	if (adb_state != ADB_IDLE) {
-+		if (idle_ticks >= 5) {
++		if (idle_ticks >= HZ / 2) {
 +			adb_stat_stucks++;
 +			adb_state = ADB_IDLE;
 +			VIA_ACR &= ~ACR_SR_OUT;

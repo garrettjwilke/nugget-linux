@@ -27,6 +27,15 @@ case "$*" in
 esac
 if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell disk that failed stops it: make-dist.sh copied a broken one)
 NET=; [ $WHAT = shell ] || NET=1
+# HDROOT: on hard disk images, leave the root ROMfs on the disk (hd0root)
+# instead of keeping it in RAM. Enabled by default for hd/sethd; set
+# HDROOT=0 to keep the ROMfs in RAM.
+if [ $WHAT = hd ] || [ $WHAT = sethd ]; then
+  HDROOT=${HDROOT:-1}
+  [ "$HDROOT" = 0 ] && HDROOT=
+else
+  HDROOT=
+fi
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
 SRC_VOL=${SRC_VOL:-$([ -d "$PWD/src/linux" ] && echo "$PWD/src" || echo macplus-src)}
@@ -56,12 +65,17 @@ fi
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e RADIUS=${RADIUS:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET -e HDROOT=$HDROOT -e RADIUS=${RADIUS:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
   set -e
   python3 -I /out/mklogo.py /out/asciilogo.txt > /src/linux/arch/m68k/68000/macplus/nugget_logo.h
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   (set -o pipefail; /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING")	# (a failed build stops here)
-  /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
+  if [ "$WHAT" != hd ] || [ -z "$HDROOT" ]; then
+    HDROOT= /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
+  fi
+  if [ -n "$HDROOT" ]; then
+    HDROOT=1 /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
+  fi
   W=/home/build/work
   if [ -n "$NET" ]; then
     D=$W/rootfs-desktop${RADIUS:+-radius}
@@ -73,8 +87,22 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e RADIUS=${RA
       cp /floppy/$NUGDESK_TEST $D/etc/nugdesk.script
       printf "export NUGDESK_SCRIPT=/etc/nugdesk.script\n[ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.t ] && : > /tmp/.t && exec /bin/nugdesk\n" >> $D/etc/profile
     fi
-    /scripts/mkimage.sh $D /out/image.bin
-    /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
+    if [ -n "$HDROOT" ]; then
+      KH=$W/kbuild-nethd${RADIUS:+-radius}
+      bss=0x$(${CROSS}nm $KH/vmlinux | awk "/ __bss_start\$/{print \$1}")
+      ${CROSS}objcopy -O binary --pad-to=$bss $KH/vmlinux /tmp/hd-kernel.bin
+      genromfs -f /floppy/build/romfs.bin -d "$D" -V macplus
+      printf "hdroot: kernel %d bytes, romfs %d bytes (on disk)\n" $(stat -c %s /tmp/hd-kernel.bin) $(stat -c %s /floppy/build/romfs.bin)
+    fi
+    if [ "$WHAT" = hd ] && [ -n "$HDROOT" ]; then
+      KERNEL=hd=/tmp/hd-kernel.bin /floppy/build.sh 2>&1 | grep -E "image|stage2|boot.bin|error"
+    elif [ -n "$HDROOT" ]; then
+      /scripts/mkimage.sh $D /out/image.bin
+      KERNEL=hd=/tmp/hd-kernel.bin /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
+    else
+      /scripts/mkimage.sh $D /out/image.bin
+      /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
+    fi
     # the apps floppy'"'"'s programs: the Lisa'"'"'s (lisa/mkrootfs.sh), and FrogSurf
     # on the network (not the modem)
     A=/floppy/build/apps
@@ -144,13 +172,18 @@ else
     FILES="${PFX}-1.dsk ${PFX}-1.image ${PFX}-2.dsk ${PFX}-2.image $FILES"
   fi
   if [ $WHAT != set ]; then
+    if [ -n "$HDROOT" ]; then
+      HDS="--stream hd,DESKTOP,build/stream-hd.bin --root build/romfs.bin"
+    else
+      HDS="$S"
+    fi
     # (DOOM, if it's been built -- doom/make-doom-image.sh, from a WAD that
     # isn't ours to pass on: its own system, booted from the desktop's
     # "Boot into DOOM"; the disk then 10 MB)
     if [ -f ../doom/build/image.bin ]; then
-      mk ${PFX}-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
+      mk ${PFX}-hd.dsk $HDS --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
     else
-      mk ${PFX}-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
+      mk ${PFX}-hd.dsk $HDS --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
     fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
     python3 -I mkhda.py ${PFX}-hd.dsk build/scsidrvr.bin ${PFX}-hd.hda

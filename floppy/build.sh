@@ -10,6 +10,8 @@ cd /floppy
 P=m68k-macplus-uclinux-uclibc-
 K=/src/linux
 KO=/home/build/work/kbuild${NET:+-net}${RADIUS:+-radius}
+[ $# -eq 0 ] && [ -n "$HDROOT" ] && KO=/home/build/work/kbuild${NET:+-net}hd${RADIUS:+-radius}
+[ -d "$KO" ] || KO=/home/build/work/kbuild${NET:+-net}${HDROOT:+hd}${RADIUS:+-radius}
 B=/floppy/build
 mkdir -p /tmp/fl $B
 rm -f $B/stream-*.bin
@@ -39,24 +41,26 @@ echo "stage2: $s2 bytes, ends at 0x$end (limit 0x3C4000)"
 # zopfli writes standard gzip, just smaller than gzip -9
 gz() { zopfli --gzip -i${ZOPFLI_ITER:-15} -c "$1"; }
 be32() { printf "$(printf '\\%03o' $(($1 >> 24 & 255)) $(($1 >> 16 & 255)) $(($1 >> 8 & 255)) $(($1 & 255)))"; }
-klen=$(( 0x$(${P}nm $KO/vmlinux | awk '/ __bss_start$/{print $1}') - 0x1000 ))
-first=
-for spec in "$@"; do
-  name=${spec%%=*}; img=${spec#*=}
-  head -c $klen $img > /tmp/fl/kernel.bin
-  if [ -z "$first" ]; then
-    first=$img
-    cp /tmp/fl/kernel.bin /tmp/fl/kernel.first
-    gz /tmp/fl/kernel.bin > /tmp/fl/kernel.gz
-  else
-    cmp -s /tmp/fl/kernel.bin /tmp/fl/kernel.first || { echo "$img: not the same kernel as $first"; exit 1; }
-  fi
-  tail -c +$((klen + 1)) $img > /tmp/fl/romfs.bin
-  gz /tmp/fl/romfs.bin > /tmp/fl/romfs.gz
-  { cat /tmp/fl/kernel.gz /tmp/fl/romfs.gz
-    be32 $(stat -c %s $img); } > $B/stream-$name.bin
-  echo "image $name: kernel $klen -> $(stat -c %s /tmp/fl/kernel.gz), romfs $(stat -c %s /tmp/fl/romfs.bin) -> $(stat -c %s /tmp/fl/romfs.gz) bytes"
-done
+if [ $# -gt 0 ]; then
+  klen=$(( 0x$(${P}nm $KO/vmlinux | awk '/ __bss_start$/{print $1}') - 0x1000 ))
+  first=
+  for spec in "$@"; do
+    name=${spec%%=*}; img=${spec#*=}
+    head -c $klen $img > /tmp/fl/kernel.bin
+    if [ -z "$first" ]; then
+      first=$img
+      cp /tmp/fl/kernel.bin /tmp/fl/kernel.first
+      gz /tmp/fl/kernel.bin > /tmp/fl/kernel.gz
+    else
+      cmp -s /tmp/fl/kernel.bin /tmp/fl/kernel.first || { echo "$img: not the same kernel as $first"; exit 1; }
+    fi
+    tail -c +$((klen + 1)) $img > /tmp/fl/romfs.bin
+    gz /tmp/fl/romfs.bin > /tmp/fl/romfs.gz
+    { cat /tmp/fl/kernel.gz /tmp/fl/romfs.gz
+      be32 $(stat -c %s $img); } > $B/stream-$name.bin
+    echo "image $name: kernel $klen -> $(stat -c %s /tmp/fl/kernel.gz), romfs $(stat -c %s /tmp/fl/romfs.bin) -> $(stat -c %s /tmp/fl/romfs.gz) bytes"
+  done
+fi
 if [ -n "$KERNEL" ]; then
   name=${KERNEL%%=*}; img=${KERNEL#*=}
   gz $img > /tmp/fl/k.gz
