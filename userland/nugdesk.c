@@ -6337,10 +6337,74 @@ static void folder_key(struct win *w, const char *s, int n)
 		open_item(w, f->sel);
 }
 
+static void home_cfg_dir(void)
+{
+	mkdir("/root/.config", 0755);
+	mkdir("/root/.config/nugdesk", 0755);
+}
+
+/* remembered folder window geometry (x, y, w, h), persisted in ~/.config/nugdesk/window */
+static short fgeom[4];
+static int fgeom_loaded;
+
+static void fgeom_load(void)
+{
+	char *p;
+	int v[4], i;
+
+	if (fgeom_loaded)
+		return;
+	fgeom_loaded = 1;
+	if (dicons[HOME_VOL].state != VS_UNIX)
+		return;
+	p = slurp("/root/.config/nugdesk/window");
+	if (!*p)
+		return;
+	for (i = 0; i < 4; i++) {
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p < '0' || *p > '9')
+			return;
+		v[i] = pnum(&p);
+	}
+	if (v[2] > 0 && v[3] > 0)
+		for (i = 0; i < 4; i++)
+			fgeom[i] = v[i];
+}
+
+static void fgeom_save(struct win *w)
+{
+	char b[48], *q = b;
+	int fd;
+
+	fgeom[0] = w->x;
+	fgeom[1] = w->y;
+	fgeom[2] = w->w;
+	fgeom[3] = w->h;
+	fgeom_loaded = 1;
+	if (dicons[HOME_VOL].state != VS_UNIX)
+		return;
+	home_cfg_dir();
+	q = put_num(q, w->x, 0);
+	*q++ = ' ';
+	q = put_num(q, w->y, 0);
+	*q++ = ' ';
+	q = put_num(q, w->w, 0);
+	*q++ = ' ';
+	q = put_num(q, w->h, 0);
+	*q++ = '\n';
+	fd = open("/root/.config/nugdesk/window", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		write(fd, b, q - b);
+		close(fd);
+	}
+}
+
 static void folder_close(struct win *w)
 {
 	struct folder *f = w->data;
 
+	fgeom_save(w);
 	free(f->items);
 	free(f);
 }
@@ -6348,6 +6412,7 @@ static void folder_close(struct win *w)
 static void folder_resized(struct win *w)
 {
 	clamp_scroll(w);
+	fgeom_save(w);
 }
 
 static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close, folder_click,
@@ -6419,11 +6484,15 @@ static int folder_serial;
 static void folder_fit(struct win *w)
 {
 	struct folder *f = w->data;
-	int n = f->n, c = n <= 2 ? 2 : n < 5 ? n : 5, rows = n ? (n + c - 1) / c : 1, h = rows * CELLH;
+	int sx = f_side(w), maxc = sx ? 3 : 5;
+	int n = f->n, c = n <= 2 ? 2 : n < maxc ? n : maxc;
+	int rows = n ? (n + c - 1) / c : 1, h = rows * CELLH;
 
-	if (h > 7 * CELLH / 2)
-		h = 7 * CELLH / 2;
-	w->w = c * CELLW + SBW + f_side(w);
+	if (sx && h < 3 * CELLH)
+		h = 3 * CELLH;
+	if (h > 4 * CELLH)
+		h = 4 * CELLH;
+	w->w = c * CELLW + SBW + sx;
 	if (w->w > SW - 24)
 		w->w = SW - 24;
 	w->h = h + 4;
@@ -6445,6 +6514,26 @@ static void folder_show(struct win *w)
 		w->y = min(max(f->py, MBH + TOP), SH - 20);
 		w->w = max(f->pw, w->minw);
 		w->h = max(f->ph, w->minh);
+	} else {
+		fgeom_load();
+		if (fgeom[2] > 0 && fgeom[3] > 0) {
+			int i, shifted = 1;
+
+			w->w = min(max(fgeom[2], w->minw), SW - 8);
+			w->h = min(max(fgeom[3], w->minh), SH - MBH - TOP - 8);
+			w->x = min(max(fgeom[0], 1), SW - 40);
+			w->y = min(max(fgeom[1], MBH + TOP), SH - 20);
+			while (shifted) {
+				shifted = 0;
+				for (i = 0; i < nwins; i++)
+					if (wins[i]->ops == &folder_ops && !wins[i]->tile &&
+					    wins[i]->x == w->x && wins[i]->y == w->y) {
+						w->x = min(w->x + 16, SW - 40);
+						w->y = min(w->y + 16, SH - 20);
+						shifted = 1;
+					}
+			}
+		}
 	}
 	win_add(w);
 }
@@ -14489,12 +14578,25 @@ static int prefs_text(char *b)
 
 static void prefs_saved(const char *a, int d) { }
 
-/* what's kept, onto the ProFile (if it's there, and can be written) */
+/* what's kept: in ~/.config/nugdesk/desktop if Home is mounted, else ProFile */
 static void prefs_save(void)
 {
 	char loc[80] = "@0", *b;
 	int fd, n;
 
+	if (dicons[HOME_VOL].state == VS_UNIX) {
+		if (!(b = malloc(PREFS_MAX)))
+			return;
+		n = prefs_text(b);
+		home_cfg_dir();
+		fd = open("/root/.config/nugdesk/desktop", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) {
+			write(fd, b, n);
+			close(fd);
+		}
+		free(b);
+		return;
+	}
 	if (dicons[pf_vol].state != VS_HFS || dicons[pf_vol].locked || !(b = malloc(PREFS_MAX)))
 		return;
 	n = prefs_text(b);
@@ -14518,31 +14620,16 @@ static void prefs_save(void)
 #define PREFS_MAX	64
 #endif
 
-/* a Mac disk put in: its NugPrefs:Desktop's pattern on the desktop */
-static void prefs_read(const char *a, int d)
+static void prefs_apply(char *b, int d)
 {
-	char *b, *p;
-	int fd, n = 0, i;
+	char *p;
+	int i;
 	u8 pat[8];
 #ifdef WALLPICS
 	char nm[32];
 	const char *want = wpt(T_DEFAULT);
 #endif
 
-	if (!ok(a) || !(b = malloc(PREFS_MAX))) {	/* (not kept: a moment's) */
-#ifdef WALLPICS
-		if (!ok(a) && !desk_pic)	/* (none kept: the first picture, if it's there) */
-			desk_pic_load(wpt(T_DEFAULT), d);
-#endif
-		return;
-	}
-	fd = open("/tmp/.prefs", O_RDONLY);
-	if (fd >= 0) {
-		n = read(fd, b, PREFS_MAX - 1);
-		close(fd);
-	}
-	unlink("/tmp/.prefs");
-	b[n > 0 ? n : 0] = 0;
 #ifdef FINDER
 	prefs_more(b);
 #endif
@@ -14568,7 +14655,7 @@ static void prefs_read(const char *a, int d)
 #ifdef WALLPICS
 		/* (a picture too: the pattern kept under it, not drawn -- the
 		 * picture's drawn once, when it's read) */
-		if (i == 8 && *want) {
+		if (i == 8 && *want && d >= 0) {
 			memcpy(desk_pat, pat, 8);
 			i = 0;
 		}
@@ -14577,9 +14664,55 @@ static void prefs_read(const char *a, int d)
 			set_desk_pattern(pat);
 	}
 #ifdef WALLPICS
-	if (*want && strcmp(want, desk_pic_name))
+	if (d >= 0 && *want && strcmp(want, desk_pic_name))
 		desk_pic_load(want, d);
 #endif
+}
+
+static int prefs_load_home(int d)
+{
+	char *b;
+	int fd, n = 0;
+
+	if (dicons[HOME_VOL].state != VS_UNIX)
+		return 0;
+	fd = open("/root/.config/nugdesk/desktop", O_RDONLY);
+	if (fd < 0)
+		return 0;
+	b = malloc(PREFS_MAX);
+	if (!b) {
+		close(fd);
+		return 0;
+	}
+	n = read(fd, b, PREFS_MAX - 1);
+	close(fd);
+	b[n > 0 ? n : 0] = 0;
+	prefs_apply(b, d);
+	free(b);
+	return 1;
+}
+
+/* a Mac disk put in: its NugPrefs:Desktop's pattern on the desktop */
+static void prefs_read(const char *a, int d)
+{
+	char *b;
+	int fd, n = 0;
+
+	if (!ok(a) || !(b = malloc(PREFS_MAX))) {	/* (not kept: a moment's) */
+#ifdef WALLPICS
+		if (!ok(a) && !desk_pic)	/* (none kept: the first picture, if it's there) */
+			desk_pic_load(wpt(T_DEFAULT), d);
+#endif
+		return;
+	}
+	fd = open("/tmp/.prefs", O_RDONLY);
+	if (fd >= 0) {
+		n = read(fd, b, PREFS_MAX - 1);
+		close(fd);
+	}
+	unlink("/tmp/.prefs");
+	b[n > 0 ? n : 0] = 0;
+	prefs_apply(b, d);
 	free(b);
 }
 
@@ -14588,6 +14721,8 @@ static void prefs_look(int d)
 {
 	char loc[80] = "@0";
 
+	if (prefs_load_home(d))
+		return;
 	loc[1] = '0' + d;
 	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs:Desktop", (char *)0);
 	unlink("/tmp/.prefs");
@@ -16840,6 +16975,22 @@ static void nw_load(int d, int win)
 {
 	char loc[80] = "@0";
 
+	if (dicons[HOME_VOL].state == VS_UNIX && access("/root/.config/nugdesk/network", F_OK) == 0) {
+		char *b = strdup(slurp("/root/.config/nugdesk/network"));
+
+		if (b) {
+			nw_lines(b);
+			free(b);
+			if (win)
+				say_live();
+			else if (!net_up() && !NW.tried) {
+				NW.tried = 1;
+				connect_();
+			}
+		}
+		nw_show();
+		return;
+	}
 	loc[1] = '0' + d;
 	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs:Network", (char *)0);
 	unlink("/tmp/.netprefs");
@@ -16867,10 +17018,6 @@ static void nw_save(void)
 	char b[300], k[8], loc[80] = "@0";
 	int d = nw_floppy(), fd, n;
 
-	if (d < 0 || dicons[2 + d].locked) {
-		strcpy(NW.msg, "To save, insert a Mac disk.");
-		return;
-	}
 	put_num(k, NW.speed, 0);
 	b[0] = 0;
 	cat(b, sizeof(b), "type=", NW.type == ETH ? "ethernet" : "slip",
@@ -16878,6 +17025,24 @@ static void nw_save(void)
 	    "\nslip.address=", NW.fld[SLIP][0], "\nslip.peer=", NW.fld[SLIP][1],
 	    "\nslip.dns=", NW.fld[SLIP][2], "\nslip.speed=", k, "\n", (char *)0);
 	n = strlen(b);
+	if (dicons[HOME_VOL].state == VS_UNIX) {
+		home_cfg_dir();
+		fd = open("/root/.config/nugdesk/network", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0 || write(fd, b, n) != n) {
+			if (fd >= 0)
+				close(fd);
+			strcpy(NW.msg, "Could not save in ~/.config/nugdesk.");
+		} else {
+			close(fd);
+			strcpy(NW.msg, "Saved in ~/.config/nugdesk.");
+		}
+		nw_show();
+		return;
+	}
+	if (d < 0 || dicons[2 + d].locked) {
+		strcpy(NW.msg, "To save, insert a Mac disk.");
+		return;
+	}
 	fd = open("/tmp/.netsave", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0 || write(fd, b, n) != n) {
 		if (fd >= 0)
@@ -19669,86 +19834,6 @@ static void sdk_run(int i)
 
 /* at the end: the apps told (their pipes closed), and waited for a little */
 #ifdef ROOMCHECK
-/* apps open, or terminals (Free Memory quits them) */
-static int apps_open(void)
-{
-	int i;
-
-	for (i = 0; i < NAPPC; i++)
-		if (appcs[i].pid > 0)
-			return 1;
-	for (i = 0; i < nwins; i++)
-		if (wins[i]->ops == &term_ops)
-			return 1;
-	return 0;
-}
-#endif
-
-static void apps_stop(void)
-{
-	int i;
-
-	for (i = 0; i < NAPPC; i++)
-		if (appcs[i].pid > 0) {
-			kill(appcs[i].pid, SIGTERM);
-			if (appcs[i].run[0])
-				unlink(appcs[i].run);
-		}
-}
-
-/* ---- the desktop's icons: a click, a double click ---- */
-
-#ifdef FINDER
-static void short_open(int i);
-#endif
-
-static void desk_click(int dbl)
-{
-	int i;
-
-	for (i = 0; i < NDICONS; i++) {
-		struct rect r = dicon_rect(i);
-		int ix = dix(i) + (DIW - 32) / 2, cx = dix(i) + DIW / 2, lw;
-		char l[16], l2[16];
-
-		if (!shown(i))
-			continue;
-#if defined(FINDER) && !defined(MACPLUS)	/* (as draw_desk_icon) */
-		wrap2(dicons[i].name, DIW - LABEL_IN, l, l2);
-		lw = max(str_w(l), str_w(l2));
-#else
-		fit(l, dicons[i].name, DIW - LABEL_IN);
-		l2[0] = 0;
-		lw = str_w(l);
-#endif
-
-		/* the icon, or its label */
-		if ((r_in(R(ix, r.y0, ix + 32, r.y0 + 33), mx, my)) ||
-		    r_in(R(cx - lw / 2 - 2, r.y0 + 34, cx - lw / 2 + lw + 2,
-			   r.y0 + 35 + font_h + (l2[0] ? font_h + 1 : 0)), mx, my))
-			break;
-	}
-	if (i == NDICONS)
-		i = -1;
-#ifdef FINDER
-	if (!dbl && i >= 0 && i == dsel && (i <= 2 || dicons[i].state == VS_SHORT) &&
-	    my >= diy(i) + 34) {	/* (a disk's name, a shortcut's) */
-		ren.pend = 1;
-		ren.at = now_ms() + DBL_MS;
-		ren.serial = 0;
-		ren.item = -1;
-		ren.desk = i;
-	}
-	if (dbl)
-		ren.pend = 0;
-#endif
-	if (dbl && i >= 0 && i == dsel) {
-#ifdef FINDER
-		if (dicons[i].state == VS_SHORT) {
-			short_open(i);
-			return;
-		}
-		if (i == TRASH) {
 			folder_open(TRASH, "", "Trash");
 			return;
 		}
@@ -21435,6 +21520,9 @@ int main(int argc, char **argv)
 		dicons[i].x = DIX;
 		dicons[i].y = desk_y(i);
 	}
+#endif
+#ifdef MACDISK
+	prefs_load_home(-1);
 #endif
 	clock_tick();
 	repaint(R(0, 0, SW, SH));
