@@ -46,6 +46,24 @@ echo "busybox per-process RAM: $per bytes (data + bss + stack)"
 
 R=$W/rootfs$SFX
 rm -rf $R && mkdir -p $R/{bin,sbin,etc,proc,dev,root,tmp,mnt}
+if [ -n "$RADIUS" ]; then
+  # Static /dev nodes in ROMfs (genromfs @name,c,major,minor) so devtmpfs
+  # and its kdevtmpfs kernel thread can be disabled (~25-35 KB RAM saved).
+  mkdir -p $R/dev/input
+  for d in \
+    null,c,1,3 zero,c,1,5 urandom,c,1,9 \
+    tty,c,5,0 console,c,5,1 \
+    tty0,c,4,0 tty1,c,4,1 tty2,c,4,2 \
+    ttyS0,c,4,64 ttyS1,c,4,65 \
+    ptyp0,c,2,0 ptyp1,c,2,1 ptyp2,c,2,2 ptyp3,c,2,3 \
+    ttyp0,c,3,0 ttyp1,c,3,1 ttyp2,c,3,2 ttyp3,c,3,3 \
+    fb0,c,29,0 \
+    hd0,c,10,246 fd0,c,10,247 fd1,c,10,248 sound,c,10,249 kcursor,c,10,250; do
+    : > "$R/dev/@$d"
+  done
+  : > "$R/dev/input/@mice,c,13,63"
+  : > "$R/dev/input/@event0,c,13,64"
+fi
 cp busybox_unstripped $R/bin/busybox
 while read -r p; do
   case "$p" in ""|/bin/busybox) continue;; esac

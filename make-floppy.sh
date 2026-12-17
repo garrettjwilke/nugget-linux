@@ -65,7 +65,7 @@ fi
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET -e HDROOT=$HDROOT -e RADIUS=${RADIUS:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET -e HDROOT=$HDROOT -e RADIUS=${RADIUS:-} -e RADIUS_VERBOSE=${RADIUS_VERBOSE:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
   set -e
   python3 -I /out/mklogo.py /out/asciilogo.txt > /src/linux/arch/m68k/68000/macplus/nugget_logo.h
   [ -d /home/build/work/sysroot-bb${RADIUS:+-radius} ] || /scripts/build-uclibc.sh | tail -1

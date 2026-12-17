@@ -15,8 +15,7 @@ cd $S
 SYS="--sysroot=$W/sysroot-bb${RADIUS:+-radius}"
 CPU_CFLAGS=${RADIUS:+-m68020 -msoft-float}
 CPU_CFLAGS=${CPU_CFLAGS:--m68000}
-OPT_CFLAGS=${RADIUS:+-O2}
-OPT_CFLAGS=${OPT_CFLAGS:--Os}
+OPT_CFLAGS=-Os
 export CC="${CROSS}gcc" AR="${CROSS}ar" RANLIB="${CROSS}ranlib"
 export CFLAGS="$SYS $OPT_CFLAGS $CPU_CFLAGS -msep-data -fno-common -ffunction-sections -fdata-sections -DNUGGET=1 -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration"
 export LDFLAGS="$SYS $CPU_CFLAGS -msep-data -Wl,-elf2flt -Wl,-move-rodata -Wl,--gc-sections -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3"

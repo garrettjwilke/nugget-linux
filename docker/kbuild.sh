@@ -52,9 +52,22 @@ if [ -n "$LISA" ]; then
     make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
   fi
 fi
+# Radius: no printk by default (~90-110 KB of kernel RAM saved); set
+# RADIUS_VERBOSE=1 to re-enable printk + boot messages + dmesg for debugging.
+if [ -n "$RADIUS" ] && [ -z "$LISA" ] && [ -z "$DOOM" ]; then
+  want=$([ -n "$RADIUS_VERBOSE" ] && echo y || echo n)
+  have=$(grep -q "^CONFIG_PRINTK=y" $O/.config && echo y || echo n)
+  if [ $have != $want ]; then
+    scripts/config --file $O/.config $([ $want = y ] && echo --enable || echo --disable) PRINTK
+    if [ $want = y ]; then
+      scripts/config --file $O/.config --set-val LOG_BUF_SHIFT 12
+      scripts/config --file $O/.config --enable MACPLUS_BOOTLOG
+    fi
+    make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
+  fi
 # The Plus shows the kernel's messages at boot; MACPLUS_QUIET=1: the Lisa's
 # status lines instead (either way they're in dmesg); DOOM's has no printk
-if [ -z "$LISA" ] && [ -z "$DOOM" ]; then
+elif [ -z "$LISA" ] && [ -z "$DOOM" ]; then
   want=$([ -n "$MACPLUS_QUIET" ] && echo n || echo y)
   if ! grep -q "^CONFIG_MACPLUS_BOOTLOG=$want" $O/.config; then
     scripts/config --file $O/.config $([ $want = y ] && echo --enable || echo --disable) MACPLUS_BOOTLOG
