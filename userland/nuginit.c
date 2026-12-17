@@ -60,6 +60,7 @@ static pid_t start(const char *path, char *const argv[], const char *tty)
 	pid_t pid = vfork();
 
 	if (pid == 0) {
+		signal(SIGINT, SIG_DFL);
 		if (tty) {
 			struct termios t;
 
