@@ -144,6 +144,12 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET 
     /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
   fi'
 cd floppy
+# FrogSurf's source isn't public; if not built from source, fetch/cache the
+# prebuilt binary from the release apps disk (set NO_FROGSURF=1 to skip).
+if [ $WHAT != shell ] && [ -z "$NO_FROGSURF" ] && [ ! -f build/apps/Applications/FrogSurf ]; then
+  $PY -I fetch-frogsurf.py --out build/apps/Applications/FrogSurf || \
+    echo "warning: could not fetch FrogSurf; continuing without it" >&2
+fi
 mk() {	# out.dsk [mkfloppy options]
   local out=$1; shift
   $PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin "$@" --out $out
