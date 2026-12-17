@@ -145,10 +145,10 @@ index 000000000..e4ead7838
 +#endif
 diff --git a/fs/macfat/diskio_scsi.c b/fs/macfat/diskio_scsi.c
 new file mode 100644
-index 000000000..8797998e0
+index 000000000..4f9dae28a
 --- /dev/null
 +++ b/fs/macfat/diskio_scsi.c
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,481 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Low-level SCSI disk I/O for fs/macfat, talking directly to the Mac Plus/SE
@@ -168,7 +168,11 @@ index 000000000..8797998e0
 +#include "diskio.h"
 +#include "macfat_scsi.h"
 +
++#ifdef CONFIG_MACPLUS_RADIUS16
++#define MACFAT_MAX_SECTORS	32	/* up to 16 KB per READ(10)/WRITE(10) */
++#else
 +#define MACFAT_MAX_SECTORS	16	/* up to 8 KB per READ(10)/WRITE(10) */
++#endif
 +
 +static struct macfat_scsi_dev cur_dev = {
 +	.scsi_id = -1,
@@ -23874,10 +23878,10 @@ index 000000000..c76a07259
 +#endif /* _MACFAT_SCSI_H */
 diff --git a/fs/macfat/macfat_vfs.c b/fs/macfat/macfat_vfs.c
 new file mode 100644
-index 000000000..fe5f9542e
+index 000000000..fe3ab432c
 --- /dev/null
 +++ b/fs/macfat/macfat_vfs.c
-@@ -0,0 +1,1108 @@
+@@ -0,0 +1,1112 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * macfat: lightweight FAT16/FAT32 VFS filesystem for Nugget Linux on the
@@ -23915,7 +23919,11 @@ index 000000000..fe5f9542e
 +#include "ff.h"
 +#include "macfat_scsi.h"
 +
++#ifdef CONFIG_MACPLUS_RADIUS16
++#define MACFAT_IO_CHUNK		8192
++#else
 +#define MACFAT_IO_CHUNK		4096
++#endif
 +#define MACFAT_PATH_MAX		300
 +
 +struct macfat_mount_opts {

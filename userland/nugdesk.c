@@ -19834,8 +19834,86 @@ static void sdk_run(int i)
 
 /* at the end: the apps told (their pipes closed), and waited for a little */
 #ifdef ROOMCHECK
-			folder_open(TRASH, "", "Trash");
+/* apps open, or terminals (Free Memory quits them) */
+static int apps_open(void)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++)
+		if (appcs[i].pid > 0)
+			return 1;
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &term_ops)
+			return 1;
+	return 0;
+}
+#endif
+
+static void apps_stop(void)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++)
+		if (appcs[i].pid > 0) {
+			kill(appcs[i].pid, SIGTERM);
+			if (appcs[i].run[0])
+				unlink(appcs[i].run);
+		}
+}
+
+/* ---- the desktop's icons: a click, a double click ---- */
+
+#ifdef FINDER
+static void short_open(int i);
+#endif
+
+static void desk_click(int dbl)
+{
+	int i;
+
+	for (i = 0; i < NDICONS; i++) {
+		struct rect r = dicon_rect(i);
+		int ix = dix(i) + (DIW - 32) / 2, cx = dix(i) + DIW / 2, lw;
+		char l[16], l2[16];
+
+		if (!shown(i))
+			continue;
+#if defined(FINDER) && !defined(MACPLUS)	/* (as draw_desk_icon) */
+		wrap2(dicons[i].name, DIW - LABEL_IN, l, l2);
+		lw = max(str_w(l), str_w(l2));
+#else
+		fit(l, dicons[i].name, DIW - LABEL_IN);
+		l2[0] = 0;
+		lw = str_w(l);
+#endif
+
+		/* the icon, or its label */
+		if ((r_in(R(ix, r.y0, ix + 32, r.y0 + 33), mx, my)) ||
+		    r_in(R(cx - lw / 2 - 2, r.y0 + 34, cx - lw / 2 + lw + 2,
+			   r.y0 + 35 + font_h + (l2[0] ? font_h + 1 : 0)), mx, my))
+			break;
+	}
+	if (i == NDICONS)
+		i = -1;
+#ifdef FINDER
+	if (!dbl && i >= 0 && i == dsel && (i <= 2 || dicons[i].state == VS_SHORT) &&
+	    my >= diy(i) + 34) {	/* (a disk's name, a shortcut's) */
+		ren.pend = 1;
+		ren.at = now_ms() + DBL_MS;
+		ren.serial = 0;
+		ren.item = -1;
+		ren.desk = i;
+	}
+	if (dbl)
+		ren.pend = 0;
+#endif
+	if (dbl && i >= 0 && i == dsel) {
+#ifdef FINDER
+		if (dicons[i].state == VS_SHORT) {
+			short_open(i);
 			return;
+		}
+		if (i == TRASH) {
 		}
 #endif
 		if (dicons[i].path)

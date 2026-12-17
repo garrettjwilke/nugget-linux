@@ -154,7 +154,7 @@ index 31ffb7a64..d86bdd7cb 100644
  	pr_info("macplus: serial time constant %u (%u ticks)\n",
  		macplus_scc_tc, macplus_scc_ticks);
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
-index 8df18b547..a7cbdc039 100644
+index 8df18b547..ce0084d7a 100644
 --- a/arch/m68k/68000/macplus/early.c
 +++ b/arch/m68k/68000/macplus/early.c
 @@ -11,7 +11,12 @@
@@ -170,6 +170,18 @@ index 8df18b547..a7cbdc039 100644
  }
  
  static void scc_a_write(u8 reg, u8 val)
+@@ -238,9 +243,11 @@ void __init macplus_screen_console_start(void)
+ {
+ 	scr_active = true;
+ 	memset(scr_fb(), 0, MACPLUS_SCREEN_BYTES);	/* white */
++#ifndef CONFIG_MACPLUS_RADIUS16
+ 	/* The Nugget Linux banner first, then the log replayed below it. */
+ 	scr_write(NULL, nugget_logo, sizeof(nugget_logo) - 1);
+ 	scr_newline();
++#endif
+ 	register_console(&macplus_screen_console);
+ }
+ #else
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 index 3c5facca4..a1b0fbb33 100644
 --- a/arch/m68k/68000/macplus/floppy.c
@@ -343,7 +355,7 @@ index dd00438ef..bec22615a 100644
  		pr_emerg("%s[%d]: code 0x%08lx-0x%08lx data 0x%08lx-0x%08lx brk 0x%08lx\n",
  			 current->comm, task_pid_nr(current),
 diff --git a/arch/m68k/68000/macplus/keyboard.c b/arch/m68k/68000/macplus/keyboard.c
-index 1c1bc8e76..d81fbf77b 100644
+index 1c1bc8e76..52cf2fa78 100644
 --- a/arch/m68k/68000/macplus/keyboard.c
 +++ b/arch/m68k/68000/macplus/keyboard.c
 @@ -18,6 +18,8 @@
@@ -446,9 +458,9 @@ index 1c1bc8e76..d81fbf77b 100644
 +	}
 +	/* Do not interrupt active hardware autopoll; only kick if bus is quiet */
 +	if (idle_ticks < 3)
- 		return;
-+	if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
 +		return;
++	if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
+ 		return;
 +	adb_stat_polls++;
 +	adb_last_irq_jiffies = jiffies;
  	turn ^= 1;
@@ -818,6 +830,64 @@ index 000000000..e39141f4a
 +}
 +late_initcall(radius_proc_init);
 +#endif /* CONFIG_PROC_FS */
+diff --git a/arch/m68k/68000/macplus/scsi.c b/arch/m68k/68000/macplus/scsi.c
+index fa946aacb..a038eb608 100644
+--- a/arch/m68k/68000/macplus/scsi.c
++++ b/arch/m68k/68000/macplus/scsi.c
+@@ -188,6 +188,13 @@ static int pdma_wait(void)
+ {
+ 	unsigned long n = 50000;
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++	/* Quick spin before falling back to udelay(1): BlueSCSI asserts DRQ fast */
++	for (int k = 0; k < 8; k++) {
++		if (S_RD(R_BSR) & BSR_DRQ)
++			return 0;
++	}
++#endif
+ 	while (n--) {
+ 		u8 csb;
+ 
+@@ -225,6 +232,19 @@ int mac_scsi_pdma(u8 *p, int n, bool out)
+ 	if (out) {
+ 		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_WR;
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++		while (n >= 4) {
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*dack = *p++;
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*dack = *p++;
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*dack = *p++;
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*dack = *p++;
++			n -= 4;
++		}
++#endif
+ 		while (n) {
+ 			if (!(*bsr & BSR_DRQ)) {
+ 				err = pdma_wait();
+@@ -237,6 +257,19 @@ int mac_scsi_pdma(u8 *p, int n, bool out)
+ 	} else {
+ 		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_RD;
+ 
++#ifdef CONFIG_MACPLUS_RADIUS16
++		while (n >= 4) {
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*p++ = *dack;
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*p++ = *dack;
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*p++ = *dack;
++			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
++			*p++ = *dack;
++			n -= 4;
++		}
++#endif
+ 		while (n) {
+ 			if (!(*bsr & BSR_DRQ)) {
+ 				err = pdma_wait();
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
 index 4ee0e7c0d..717deaba2 100644
 --- a/arch/m68k/Kconfig.machine
@@ -857,11 +927,15 @@ index 4f10cdca4..c677432f2 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/macplus_radius.config b/arch/m68k/configs/macplus_radius.config
 new file mode 100644
-index 000000000..89ce8a8db
+index 000000000..e602ae803
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_radius.config
-@@ -0,0 +1 @@
+@@ -0,0 +1,5 @@
 +CONFIG_MACPLUS_RADIUS16=y
++# Reclaim kernel RAM on Mac SE + BlueSCSI (keep DaynaPORT, hd0root, macfat)
++# CONFIG_SLIP is not set
++# CONFIG_SLIP_COMPRESSED is not set
++# CONFIG_MACPLUS_ENSC is not set
 diff --git a/arch/m68k/include/asm/cacheflush_no.h b/arch/m68k/include/asm/cacheflush_no.h
 index 2731f07e7..21f630664 100644
 --- a/arch/m68k/include/asm/cacheflush_no.h

@@ -8,10 +8,14 @@ CROSS=m68k-macplus-uclinux-uclibc-
 U=/userland
 W=/home/build/work
 SFX=${NET:+-net}${RADIUS:+-radius}
+SYSROOT=$W/sysroot-bb${RADIUS:+-radius}
 CPU_CFLAGS=${RADIUS:+-m68020 -msoft-float}
 CPU_CFLAGS=${CPU_CFLAGS:--m68000}
+OPT_CFLAGS=${RADIUS:+-O2}
+OPT_CFLAGS=${OPT_CFLAGS:--Os}
 FRAGS="$U/busybox-nommu-base.config $U/macplus.frag"
 if [ -n "$NET" ]; then FRAGS="$FRAGS $U/macplus-net.frag"; else FRAGS="$FRAGS $U/macplus-single.frag"; fi
+if [ -n "$RADIUS" ]; then FRAGS="$FRAGS $U/macplus-radius.frag"; fi
 mkdir -p ~/src
 [ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
 rm -rf $W/busybox$SFX && mkdir -p $W/busybox$SFX && cd $W/busybox$SFX
@@ -51,7 +55,7 @@ done < busybox.links
 # good), which mounts /proc and /tmp, runs /etc/rc, and keeps a shell on
 # tty1 and askfirst on the modem port
 rm -f $R/sbin/init $R/linuxrc
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
+${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/sbin/init $U/nuginit.c
 rm -f $R/sbin/init.gdb
@@ -60,7 +64,7 @@ $FLTHDR -s 2048 $R/sbin/init >/dev/null
 # (libgcc's divide and multiply call each other with 16-bit branches: all
 # in at once, as in desktop/Makefile.nugget), with BusyBox's small C library
 # (the toolchain's own has threads: 55 KB, against 5.5)
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
+${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch $U/fetch.c
 rm -f $R/bin/fetch.gdb
@@ -68,14 +72,14 @@ $FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
 # sntp: the time from a time server, for the desktop's Settings (sntp.c):
 # the network set's only
 if [ -n "$NET" ]; then
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
+  ${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/sntp $U/sntp.c
   rm -f $R/bin/sntp.gdb
   $FLTHDR -s 4096 $R/bin/sntp >/dev/null
 fi
 if [ -n "$RADIUS" ]; then
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -O2 -m68020 -m68881 -msep-data -fno-common \
+  ${CROSS}gcc --sysroot=$SYSROOT -O2 -m68020 -m68881 -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -o $R/bin/fputest $U/fputest.c
   rm -f $R/bin/fputest.gdb
@@ -83,13 +87,13 @@ if [ -n "$RADIUS" ]; then
 fi
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
 # askfirst: the modem port's shell only on Enter (see askfirst.c), as fetch
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
+${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -o $R/bin/askfirst $U/askfirst.c
 rm -f $R/bin/askfirst.gdb
 $FLTHDR -s 1024 $R/bin/askfirst >/dev/null
 # fdcopy: nuggetinstall's one-drive copy (see fdcopy.c), as askfirst
-${CROSS}gcc --sysroot=$W/sysroot-bb -Os $CPU_CFLAGS -msep-data -fno-common \
+${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -o $R/bin/fdcopy $U/fdcopy.c
 rm -f $R/bin/fdcopy.gdb
@@ -105,8 +109,8 @@ $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 # "desktop" is its other name; /apps, its built-in apps.
 build_nugdesk() {
   /userland/nugdesk-fonts.sh /tmp
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS $3 $NUGDESK_CFLAGS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
-    -Os $CPU_CFLAGS -msep-data -fno-common \
+  ${CROSS}gcc --sysroot=$SYSROOT -DMACPLUS $3 $NUGDESK_CFLAGS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
+    $OPT_CFLAGS $CPU_CFLAGS -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c \
     $U/str68000.S $U/draw68000.S	# (memcpy... and its fills' and text's rows by hand)
@@ -139,13 +143,21 @@ if [ -n "$NET" ]; then
   install -m 644 $U/www/index.html $R/www/index.html
   install -m 755 $U/www/fetch.cgi $R/www/cgi-bin/fetch
 fi
-# /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
-# in the project root, which the build mounts at /out) and a blank line.
-{ printf '\033[H\033[2J'; awk '{ sub(/[ \t]+$/, ""); print }' /out/asciilogo.txt; echo; } > $R/etc/banner
-cat > $R/etc/rc <<'RC'
+if [ -n "$RADIUS" ]; then
+  # Clear the console on TTY startup without the ASCII art banner
+  cat > $R/etc/rc <<'RC'
+printf '\033[H\033[2J'
+sed -n 1,3p /proc/meminfo
+RC
+else
+  # /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
+  # in the project root, which the build mounts at /out) and a blank line.
+  { printf '\033[H\033[2J'; awk '{ sub(/[ \t]+$/, ""); print }' /out/asciilogo.txt; echo; } > $R/etc/banner
+  cat > $R/etc/rc <<'RC'
 cat /etc/banner
 sed -n 1,3p /proc/meminfo
 RC
+fi
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
 [ -n "$NET" ] && echo "mount -t macfat auto /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
@@ -153,6 +165,7 @@ cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
 export PS1='macplus:\w# '
+export HISTFILE=/root/.hush_history
 [ "$PWD" = "/" ] && cd "$HOME"
 [ -r /root/profile ] && . /root/profile
 PRO

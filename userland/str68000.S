@@ -36,6 +36,19 @@ FN(memcpy):
 	move.l	12(%sp),%d1
 	cmp.l	#8,%d1
 	jcs	8f			/* (short: bytes) */
+#ifdef __mc68020__
+	/* 68020 allows misaligned accesses: align dest to 4-byte boundary */
+	move.l	%a0,%d0
+	btst	#0,%d0
+	jeq	0f
+	move.b	(%a1)+,(%a0)+
+	subq.l	#1,%d1
+0:	move.l	%a0,%d0
+	btst	#1,%d0
+	jeq	1f
+	move.w	(%a1)+,(%a0)+
+	subq.l	#2,%d1
+#else
 	move.l	%a1,%d0
 	add.l	%a0,%d0
 	btst	#0,%d0
@@ -45,6 +58,7 @@ FN(memcpy):
 	jeq	1f
 	move.b	(%a1)+,(%a0)+		/* (both odd: one byte, then even) */
 	subq.l	#1,%d1
+#endif
 1:	move.l	%d1,%d0
 	lsr.l	#5,%d0			/* 32 bytes a turn */
 	jeq	3f
@@ -109,6 +123,18 @@ FN(memmove):
 	add.l	%d1,%a1
 	cmp.l	#8,%d1
 	jcs	8f
+#ifdef __mc68020__
+	move.l	%a0,%d0
+	btst	#0,%d0
+	jeq	0f
+	move.b	-(%a1),-(%a0)
+	subq.l	#1,%d1
+0:	move.l	%a0,%d0
+	btst	#1,%d0
+	jeq	1f
+	move.w	-(%a1),-(%a0)
+	subq.l	#2,%d1
+#else
 	move.l	%a1,%d0
 	add.l	%a0,%d0
 	btst	#0,%d0
@@ -118,6 +144,7 @@ FN(memmove):
 	jeq	1f
 	move.b	-(%a1),-(%a0)
 	subq.l	#1,%d1
+#endif
 1:	move.l	%d1,%d0
 	lsr.l	#5,%d0
 	jeq	3f

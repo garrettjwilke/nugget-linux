@@ -68,7 +68,7 @@ fi
 docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET -e HDROOT=$HDROOT -e RADIUS=${RADIUS:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
   set -e
   python3 -I /out/mklogo.py /out/asciilogo.txt > /src/linux/arch/m68k/68000/macplus/nugget_logo.h
-  [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
+  [ -d /home/build/work/sysroot-bb${RADIUS:+-radius} ] || /scripts/build-uclibc.sh | tail -1
   (set -o pipefail; /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING")	# (a failed build stops here)
   if [ "$WHAT" != hd ] || [ -z "$HDROOT" ]; then
     HDROOT= /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
@@ -112,15 +112,15 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET 
     FPU=${RADIUS:+1} $B $A/Applications/Calculator $N/calculator.c
     STACK=6144 $B $A/Applications/NugIRC $N/nugirc.c
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/NugMUD $N/nugmud.c
-    CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
+    FPU=${RADIUS:+1} CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
     python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
     STACK=6144 $B $A/Applications/NugEdit /tmp/nugedit.c
     for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do
       CFLAGS=-I/tmp $B $A/Games/${g%%:*} $N/${g#*:}.c	# (-I/tmp: romfont.h needs font6x11.h)
     done
     $B $A/Games/Doubles $N/doubles.c $N/rowblit.S
-    CFLAGS=-I/tmp $B $A/Games/Solitaire $N/solitaire.c $N/rowblit.S
-    STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
+    FPU=${RADIUS:+1} CFLAGS=-I/tmp $B $A/Games/Solitaire $N/solitaire.c $N/rowblit.S
+    FPU=${RADIUS:+1} STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
     CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Legend of Moof" $N/moof.c $N/moofblit.S
     if [ -f /floppy/build/gbcity_art.h ]; then	# (made from the bought tileset: see above)
       CFLAGS="-I/tmp -I/floppy/build" STACK=6144 $B "$A/Games/Great Borrow Car 6" $N/gbcity.c $N/gbcview.S
@@ -191,8 +191,12 @@ else
     python3 -I mkhda.py ${PFX}-hd.dsk build/scsidrvr.bin $HDA
     FILES="${PFX}-hd.dsk $HDA $FILES"
   fi
-  $PY -I mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
-  NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-68k-games.dsk Games Games	# (DOOM: the hard disk's only)
+  if [ $WHAT != hd ] || [ -z "$RADIUS" ]; then
+    $PY -I mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
+    NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-68k-games.dsk Games Games	# (DOOM: the hard disk's only)
+  else
+    FILES="${PFX}-hd.dsk $HDA"
+  fi
 fi
 ls -l $FILES
 [ -d ../minivmac ] && cp $FILES ../minivmac/ || true	# (Mini vMac boots its disk1.dsk)
