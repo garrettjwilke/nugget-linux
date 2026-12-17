@@ -186,8 +186,10 @@ else
       mk ${PFX}-hd.dsk $HDS --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
     fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
-    python3 -I mkhda.py ${PFX}-hd.dsk build/scsidrvr.bin ${PFX}-hd.hda
-    FILES="${PFX}-hd.dsk ${PFX}-hd.hda $FILES"
+    HDA=${RADIUS:+HD00_nugget_linux_radius.hda}
+    HDA=${HDA:-${PFX}-hd.hda}
+    python3 -I mkhda.py ${PFX}-hd.dsk build/scsidrvr.bin $HDA
+    FILES="${PFX}-hd.dsk $HDA $FILES"
   fi
   $PY -I mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
   NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-68k-games.dsk Games Games	# (DOOM: the hard disk's only)

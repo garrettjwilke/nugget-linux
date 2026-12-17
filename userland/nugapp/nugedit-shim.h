@@ -595,6 +595,16 @@ static int profile_name(char *name, int n, int *locked)
 	return 1;
 }
 
+#define HOME_VOL 5
+
+static int home_mounted(void)
+{
+	struct stat sr, sh;
+
+	return stat("/", &sr) == 0 && stat("/root", &sh) == 0 &&
+	       sr.st_dev != sh.st_dev && access("/root", W_OK) == 0;
+}
+
 /* the text boxes (the dialogs': Save As, Find), as nugdesk's */
 #include "nugtbox.c"
 

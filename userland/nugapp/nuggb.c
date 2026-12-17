@@ -23,6 +23,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <linux/input.h>
 #include <linux/fb.h>
 #include "nugapp.h"
@@ -277,6 +279,14 @@ static void where_k(const char *line, void *ctx)
 	}
 }
 
+static int home_mounted(void)
+{
+	struct stat sr, sh;
+
+	return stat("/", &sr) == 0 && stat("/root", &sh) == 0 &&
+	       sr.st_dev != sh.st_dev && access("/root", W_OK) == 0;
+}
+
 static void where_open(void)
 {
 	char req[120];
@@ -285,6 +295,10 @@ static void where_open(void)
 		close(devfd);
 	devfd = -1;
 	nrun = 0;
+	if (rom_loc[0] == '/') {
+		devfd = open(rom_loc, O_RDONLY);
+		return;
+	}
 	cat(cat(req, "p\t"), rom_loc);
 	nug_disk(req, where_k, NULL);
 	if (devfd >= 0 && !nrun) {
@@ -323,6 +337,8 @@ static int read_part(long off, long len, unsigned char *dst)
 {
 	char req[200], *p = req;
 
+	if (rom_loc[0] == '/')
+		return devfd >= 0 && pread(devfd, dst, len, off) == len;
 	if (devfd >= 0 && read_dev(off, len, dst))
 		return 1;
 
@@ -442,6 +458,11 @@ static void save_load(gb_t *g)
 	if (!g->ram_size)
 		return;
 	save_name(s);
+	if (s[0] == '/') {
+		read_file(s, g->sram, g->ram_size);
+		g->sram_dirty = 0;
+		return;
+	}
 	cat(cat(cat(cat(req, "c\t"), s), "\t"), SAVE);
 	if (disk(req))
 		read_file(SAVE, g->sram, g->ram_size);
@@ -455,12 +476,21 @@ static void save_write(gb_t *g)
 
 	if (!g->ram_size || !g->sram_dirty)
 		return;
+	save_name(s);
+	if (s[0] == '/') {
+		fd = open(s, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0)
+			return;
+		write(fd, g->sram, g->ram_size);
+		close(fd);
+		g->sram_dirty = 0;
+		return;
+	}
 	fd = open(SAVE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		return;
 	write(fd, g->sram, g->ram_size);
 	close(fd);
-	save_name(s);
 	cat(cat(req, "x\t"), s);
 	disk(req);			/* (the old one out: "b" makes a new one) */
 	cat(cat(cat(cat(req, "b\t"), SAVE), "\t"), s);
@@ -631,11 +661,41 @@ static void listed(const char *line, void *ctx)
 	strcpy(roms[nrom++], nm);
 }
 
+static void add_rom(const char *nm)
+{
+	int l = strlen(nm);
+
+	if (nrom == NROM || nm[0] == '.' || l > 31)
+		return;
+	if (l < 4 || (strcasecmp(nm + l - 3, ".gb") && (l < 5 || strcasecmp(nm + l - 4, ".gbc"))))
+		return;
+	strcpy(roms[nrom++], nm);
+}
+
 static void list_roms(void)
 {
 	char c[48];
 
 	nrom = 0;
+	if (home_mounted()) {
+		static char b[512];
+		int fd = open("/root/emu/roms/gb", O_RDONLY | O_DIRECTORY), n, i;
+
+		if (fd >= 0) {
+			while ((n = syscall(SYS_getdents64, fd, b, sizeof(b))) > 0)
+				for (i = 0; i < n; ) {
+					unsigned short rl = *(unsigned short *)(b + i + 16);
+
+					add_rom(b + i + 19);
+					i += rl;
+				}
+			close(fd);
+			if (nrom) {
+				rom_dir = "/root/emu/roms/gb";
+				return;
+			}
+		}
+	}
 	rom_dir = "@0:Games:ROMs";
 	cat(cat(c, "l\t"), rom_dir);
 	nug_disk(c, listed, NULL);
@@ -682,9 +742,15 @@ static void settings_load(void)
 	int i;
 
 	list_roms();			/* (which folder: the settings are in it) */
-	cat(cat(cat(cat(cat(cat(req, "c\t"), rom_dir), ":"), SETTINGS), "\t"), SETTMP);
-	if (!disk(req) || (n = read_file(SETTMP, (unsigned char *)b, sizeof(b) - 1)) <= 0)
-		return;
+	if (rom_dir[0] == '/') {
+		cat(cat(cat(req, rom_dir), "/"), SETTINGS);
+		if ((n = read_file(req, (unsigned char *)b, sizeof(b) - 1)) <= 0)
+			return;
+	} else {
+		cat(cat(cat(cat(cat(cat(req, "c\t"), rom_dir), ":"), SETTINGS), "\t"), SETTMP);
+		if (!disk(req) || (n = read_file(SETTMP, (unsigned char *)b, sizeof(b) - 1)) <= 0)
+			return;
+	}
 	b[n] = 0;
 	if ((p = strstr(b, "view ")) && atoi(p + 5) >= V_X1 && atoi(p + 5) <= V_FULL)
 		vmode = atoi(p + 5);
@@ -724,6 +790,16 @@ static void settings_save(void)
 	for (i = 0; i < 8; i++)
 		p = num(cat(p, " "), kmap[i]);
 	p = cat(p, "\n");
+	if (rom_dir[0] == '/') {
+		cat(cat(cat(req, rom_dir), "/"), SETTINGS);
+		fd = open(req, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0)
+			return;
+		write(fd, b, p - b);
+		close(fd);
+		settings_changed = 0;
+		return;
+	}
 	fd = open(SETTMP, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		return;
@@ -1020,7 +1096,7 @@ static void game_open(int which)
 	if (vmode == V_FULL)
 		set_view(V_FULL);	/* (shown as the window till it's in) */
 	shown_name(nm, roms[which]);
-	cat(cat(cat(rom_loc, rom_dir), ":"), roms[which]);
+	cat(cat(cat(rom_loc, rom_dir), rom_dir[0] == '/' ? "/" : ":"), roms[which]);
 	/* (memory, by need: the machine, bank 0 and its save first; then the
 	 * translator; then as many banks kept as there's room for) */
 	if (!g && !(g = zalloc(sizeof(*g)))) {
@@ -1446,8 +1522,13 @@ static void ddraw(void)
 			drow(i);
 		if (!nrom) {
 			dtext(24, LY + 4, "No games: put Game Boy ROMs", 0);
-			dtext(24, LY + 4 + fh + 2, "(.gb) in Games, folder ROMs", 0);
-			dtext(24, LY + 4 + 2 * (fh + 2), "on the hard disk.", 0);
+			if (home_mounted()) {
+				dtext(24, LY + 4 + fh + 2, "(.gb) in /root/emu/roms/gb", 0);
+				dtext(24, LY + 4 + 2 * (fh + 2), "or Games:ROMs on the HD.", 0);
+			} else {
+				dtext(24, LY + 4 + fh + 2, "(.gb) in Games, folder ROMs", 0);
+				dtext(24, LY + 4 + 2 * (fh + 2), "on the hard disk.", 0);
+			}
 		}
 		if (nrom > NL)
 			dtext(16, LY + NL * LH + 6, "Up, Down: more", 0);

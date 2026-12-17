@@ -132,8 +132,8 @@ static int win, dwin = -1;		/* the window, the dialog's */
 static unsigned char *cv, *un;		/* the canvas, its undo copy */
 static int tool = T_PENCIL, size = 1, pat;
 static int dirty, has_undo;
-static char doc_name[40] = "", doc_where;	/* 'r' the RAM disk, 'p' the ProFile */
-static char doc_dir[80];		/* (the ProFile's folder it's in: "" or "A:B:") */
+static char doc_name[40] = "", doc_where;	/* 'h' Home (/root), 'r' RAM disk, 'p' ProFile */
+static char doc_dir[80];		/* (folder: "" or "A:B:" on Mac, "A/B/" on Home) */
 static char pf_name[32];			/* the ProFile's, or "" */
 
 /* the button held: where it went down, where it is, last */
@@ -1777,16 +1777,36 @@ static void title(void)
 	nug_title(win, t);
 }
 
-/* the picture to where (r: /tmp/NAME, p: ProFile:NAME) */
+static int home_mounted(void)
+{
+	struct stat sr, sh;
+
+	return stat("/", &sr) == 0 && stat("/root", &sh) == 0 &&
+	       sr.st_dev != sh.st_dev && access("/root", W_OK) == 0;
+}
+
+static void home_path(char *out, const char *dir, const char *name)
+{
+	strcpy(out, "/root/");
+	strcat(out, dir);
+	strcat(out, name);
+}
+
+/* the picture to where (h: /root/DIR/NAME, r: /tmp/NAME, p: ProFile:NAME) */
 static int save_to(char where, const char *name)
 {
 	char tmp[] = "/tmp/.scribble-save.pntg", req[220];	/* (.pntg: on a Mac disk, typed PNTG) */
 	int r;
 
-	if (where == 'r') {
-		char p[60] = "/tmp/";
+	if (where == 'h' || where == 'r') {
+		char p[160];
 
-		strcat(p, name);
+		if (where == 'h')
+			home_path(p, doc_dir, name);
+		else {
+			strcpy(p, "/tmp/");
+			strcat(p, name);
+		}
 		r = save_pic(p, name);
 	} else {
 		busy("Saving ", name);
@@ -1819,12 +1839,17 @@ static int save_to(char where, const char *name)
 
 static int open_from(char where, const char *name)
 {
-	char tmp[] = "/tmp/.scribble-open", req[220], p[60] = "/tmp/";
+	char tmp[] = "/tmp/.scribble-open", req[220], p[160];
 	int r;
 
 	snapshot();
-	if (where == 'r') {
-		strcat(p, name);
+	if (where == 'h' || where == 'r') {
+		if (where == 'h')
+			home_path(p, doc_dir, name);
+		else {
+			strcpy(p, "/tmp/");
+			strcat(p, name);
+		}
 		r = load_pic(p);
 	} else {
 		strcpy(req, "c\t@0");
@@ -1908,17 +1933,41 @@ static void list_vol(void)
 	nnames = 0;
 	dsel = -1;
 	dtop = 0;
-	if (dvol == 0) {		/* (getdents64: opendir is malloc's) */
+	if (dvol == 'h' || dvol == 'r') {	/* (getdents64: opendir is malloc's) */
 		static char b[512];
-		int fd = open("/tmp", O_RDONLY | O_DIRECTORY), n, i;
+		char dirp[120];
+		int fd, n, i;
 
+		if (dvol == 'h') {
+			strcpy(dirp, "/root");
+			if (ddir[0]) {
+				strcat(dirp, "/");
+				strcat(dirp, ddir);
+				dirp[strlen(dirp) - 1] = 0;	/* strip trailing '/' */
+				add_name("..", 2);
+			}
+		} else {
+			strcpy(dirp, "/tmp");
+		}
+		fd = open(dirp, O_RDONLY | O_DIRECTORY);
 		while (fd >= 0 && (n = syscall(SYS_getdents64, fd, b, sizeof(b))) > 0)
 			for (i = 0; i < n; ) {
 				unsigned short rl = *(unsigned short *)(b + i + 16);
+				unsigned char dt = (unsigned char)b[i + 18];
 				const char *nm = b + i + 19;
 
-				if (nm[0] != '.')
-					add_name(nm, 0);
+				if (nm[0] != '.') {
+					int isdir = (dt == 4);
+
+					if (dvol == 'h' && dt == 0) {
+						char full[160];
+						struct stat st;
+
+						home_path(full, ddir, nm);
+						isdir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+					}
+					add_name(nm, dvol == 'h' && isdir ? 1 : 0);
+				}
 				i += rl;
 			}
 		if (fd >= 0)
@@ -1948,13 +1997,15 @@ static int first_pic(void)
 static void enter(int i)
 {
 	int l = strlen(ddir);
+	char sep = dvol == 'p' ? ':' : '/';
+	char ss[2] = { sep, 0 };
 
 	if (kinds[i] == 2) {
-		ddir[--l] = 0;			/* (its ':') */
-		while (l && ddir[l - 1] != ':')
+		ddir[--l] = 0;			/* (its separator) */
+		while (l && ddir[l - 1] != sep)
 			ddir[--l] = 0;
 	} else if (l + strlen(names[i]) + 2 <= sizeof(ddir)) {
-		strcat(strcat(ddir, names[i]), ":");
+		strcat(strcat(ddir, names[i]), ss);
 	}
 	list_vol();
 	if (dmode == D_OPEN)
@@ -2003,15 +2054,23 @@ static void ddraw(void)
 	{
 		char where[120] = "", *w = where;
 
-		if (dvol) {		/* (ProFile:Folder: -- its end, if it's long) */
+		if (dvol == 'p') {	/* (ProFile:Folder: -- its end, if it's long) */
 			strcat(strcat(strcat(where, pfn()), ":"), ddir);
 			while (nug_text_w(NUG_SYSTEM, w, strlen(w)) > 132 && w[1])
 				w++;
+		} else if (dvol == 'h') {
+			strcpy(where, "Home");
+			if (ddir[0]) {
+				strcat(where, "/");
+				strcat(where, ddir);
+				while (nug_text_w(NUG_SYSTEM, w, strlen(w)) > 132 && w[1])
+					w++;
+			}
 		} else
 			strcpy(where, "RAM Disk");
 		dtext(22, 8 + (18 - fh) / 2, w);
 	}
-	if (pfn()[0])
+	if (home_mounted() || pfn()[0])
 		dtext(166, 8 + (18 - fh) / 2, "(click to change)");
 	nug_frame(dwin, 16, LY, DW - 16, LY + NL * LH + 2);
 	for (i = 0; i < NL && dtop + i < nnames; i++) {
@@ -2060,12 +2119,16 @@ static void dialog(int mode, int after)
 	if (dwin >= 0)
 		return;
 	if (mode != D_ASK) {
-		dvol = doc_where == 'p' && pfn()[0] ? 1 : 0;
-		strcpy(ddir, dvol ? doc_dir : "");
+		dvol = doc_where ? doc_where : (home_mounted() ? 'h' : 'r');
+		if (dvol == 'p' && !pfn()[0])
+			dvol = home_mounted() ? 'h' : 'r';
+		if (dvol == 'h' && !home_mounted())
+			dvol = 'r';
+		strcpy(ddir, dvol == doc_where ? doc_dir : "");
 		list_vol();
 		if (mode == D_OPEN)
 			dsel = first_pic();	/* (Return opens it) */
-		strcpy(field, doc_name[0] ? doc_name : dvol ? "Untitled" : "untitled.pntg");
+		strcpy(field, doc_name[0] ? doc_name : dvol == 'p' ? "Untitled" : "untitled.pntg");
 	}
 	dwin = nug_window(DW, mode == D_ASK ? 80 : DH, NUG_REDRAWS,
 			  mode == D_OPEN ? "Open" : mode == D_SAVE ? "Save As" : "Scribble");
@@ -2143,14 +2206,14 @@ static void dok(void)
 			strcpy(dmsg, "A name, with no / or : in it.");
 			return;
 		}
-		if (!dvol && !is_pic_name(field) && l < 26)	/* (a Mac disk's: typed, no need) */
+		if (dvol != 'p' && !is_pic_name(field) && l < 26)	/* (a Mac disk's: typed, no need) */
 			strcat(field, ".pntg");
 		strcpy(was, doc_dir);
-		strcpy(doc_dir, dvol ? ddir : "");	/* (the dialog's folder) */
-		if (save_to(dvol ? 'p' : 'r', field) < 0) {
+		strcpy(doc_dir, dvol == 'r' ? "" : ddir);	/* (the dialog's folder) */
+		if (save_to(dvol, field) < 0) {
 			strcpy(doc_dir, was);
-			strcpy(dmsg, dvol ? "It couldn't be saved on the disk." :
-			       "It couldn't be saved: the RAM disk is full?");
+			strcpy(dmsg, dvol == 'r' ? "It couldn't be saved: the RAM disk is full?" :
+			       "It couldn't be saved on the disk.");
 			return;
 		}
 		after_ask();
@@ -2159,8 +2222,8 @@ static void dok(void)
 	if (dsel < 0 || dsel >= nnames)
 		return;
 	strcpy(was, doc_dir);
-	strcpy(doc_dir, dvol ? ddir : "");
-	if (open_from(dvol ? 'p' : 'r', names[dsel]) < 0) {
+	strcpy(doc_dir, dvol == 'r' ? "" : ddir);
+	if (open_from(dvol, names[dsel]) < 0) {
 		strcpy(doc_dir, was);
 		strcpy(dmsg, "That isn't a picture Scribble can open.");
 		return;
@@ -2172,8 +2235,13 @@ static void dclick(int x, int y, int clicks)
 {
 	int i;
 
-	if (dmode != D_ASK && y >= 8 && y < 26 && x < DW - 16 && pfn()[0]) {
-		dvol = !dvol;			/* the other disk */
+	if (dmode != D_ASK && y >= 8 && y < 26 && x < DW - 16 && (home_mounted() || pfn()[0])) {
+		if (dvol == 'h')
+			dvol = 'r';
+		else if (dvol == 'r')
+			dvol = pfn()[0] ? 'p' : (home_mounted() ? 'h' : 'r');
+		else
+			dvol = home_mounted() ? 'h' : 'r';
 		ddir[0] = 0;
 		list_vol();
 		if (dmode == D_OPEN)
@@ -2802,7 +2870,15 @@ int main(int argc, char **argv)
 			}
 			open_from('p', s + 1);
 		}
-		else if (b && !strncmp(argv[1], "/tmp/", 5) && !strchr(argv[1] + 5, '/'))
+		else if (b && !strncmp(argv[1], "/root/", 6)) {
+			const char *f = argv[1] + 6;
+
+			if (b >= f && b - f < (int)sizeof(doc_dir)) {
+				memcpy(doc_dir, f, b + 1 - f);
+				doc_dir[b + 1 - f] = 0;
+			}
+			open_from('h', b + 1);
+		} else if (b && !strncmp(argv[1], "/tmp/", 5) && !strchr(argv[1] + 5, '/'))
 			open_from('r', b + 1);
 		else if (load_pic(argv[1]) == 0) {
 			strncpy(doc_name, b ? b + 1 : argv[1], sizeof(doc_name) - 1);
