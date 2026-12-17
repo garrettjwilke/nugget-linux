@@ -104,12 +104,14 @@ if [ -n "$RADIUS" ]; then
   $FLTHDR -s 4096 $R/bin/fputest >/dev/null
 fi
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
-# askfirst: the modem port's shell only on Enter (see askfirst.c), as fetch
-${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
-  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-  -o $R/bin/askfirst $U/askfirst.c
-rm -f $R/bin/askfirst.gdb
-$FLTHDR -s 1024 $R/bin/askfirst >/dev/null
+# askfirst: the modem port's shell only on Enter (skip on Radius: no serial port, saves ~24 KB RAM)
+if [ -z "$RADIUS" ]; then
+  ${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -o $R/bin/askfirst $U/askfirst.c
+  rm -f $R/bin/askfirst.gdb
+  $FLTHDR -s 1024 $R/bin/askfirst >/dev/null
+fi
 # fdcopy: nuggetinstall's one-drive copy (see fdcopy.c), as askfirst
 ${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \

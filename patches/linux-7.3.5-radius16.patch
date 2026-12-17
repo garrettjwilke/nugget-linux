@@ -251,10 +251,20 @@ index 3c5facca4..a1b0fbb33 100644
  			macplus_hard_irq_restore(sr);
  		}
 diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
-index dd00438ef..bec22615a 100644
+index dd00438ef..09d5b71f6 100644
 --- a/arch/m68k/68000/macplus/ints.c
 +++ b/arch/m68k/68000/macplus/ints.c
-@@ -358,6 +358,64 @@ EXC_STUB(7); EXC_STUB(8); EXC_STUB(9); EXC_STUB(10); EXC_STUB(11);
+@@ -40,6 +40,9 @@ asmlinkage irqreturn_t inthandler7(void);
+  * Skipping do_IRQ() also saves ~600 instructions per byte.
+  */
+ bool (*macplus_scc_fast_irq)(void);
++#ifndef CONFIG_SERIAL_MACPLUS_SCC
++bool macplus_scc_mouse_on;
++#endif
+ void (*macplus_scc_kick)(void);
+ 
+ /* Interrupted code had interrupts on (IPL 0)? */
+@@ -358,6 +361,64 @@ EXC_STUB(7); EXC_STUB(8); EXC_STUB(9); EXC_STUB(10); EXC_STUB(11);
   * Bus and address errors first lose their 8 extra bytes, leaving the plain
   * SR + PC frame. From the kernel: report and panic.
   */
@@ -319,7 +329,7 @@ index dd00438ef..bec22615a 100644
  asm(".globl macplus_exc_common\n"
      "macplus_exc_common:\n"
      "	move.w	#0x2700,%sr\n"
-@@ -385,6 +443,7 @@ asm(".globl macplus_exc_common\n"
+@@ -385,6 +446,7 @@ asm(".globl macplus_exc_common\n"
      "	move.l	4(%sp),-(%sp)\n"	/* vector number */
      "	jsr	macplus_exception_c\n"
      "0:	bra.s	0b\n");
@@ -327,7 +337,7 @@ index dd00438ef..bec22615a 100644
  
  static const char * const exc_names[] = {
  	[2] = "Bus error", [3] = "Address error", [4] = "Illegal instruction",
-@@ -398,6 +457,18 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
+@@ -398,6 +460,18 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
  	unsigned long pc, addr = 0;
  	u16 sr;
  
@@ -346,7 +356,7 @@ index dd00438ef..bec22615a 100644
  	if (vec <= 3) {
  		addr = ((unsigned long)frame[1] << 16) | frame[2];
  		sr = frame[4];
-@@ -409,6 +480,7 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
+@@ -409,6 +483,7 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
  		pc = ((unsigned long)frame[1] << 16) | frame[2];
  		pr_emerg("%s: sr=%04x pc=0x%08lx\n", exc_names[vec], sr, pc);
  	}
@@ -499,6 +509,46 @@ index 1c1bc8e76..52cf2fa78 100644
  static void __init adb_init(void)
  {
  	unsigned long flags;
+diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
+index 3b24338d7..68a120df3 100644
+--- a/arch/m68k/68000/macplus/mouse.c
++++ b/arch/m68k/68000/macplus/mouse.c
+@@ -182,7 +182,11 @@ void macplus_mouse_vbl(void)
+ 						 * SCC's interrupts anyway) */
+ 
+ 		if (!(++poll & 3) && !macplus_adb)
++#ifdef CONFIG_SERIAL_MACPLUS_SCC
+ 			macplus_scc_mouse_poll();	/* catch a stuck DCD latch */
++#else
++			(void)0;
++#endif
+ 	}
+ 	sr = macplus_hard_irq_save();		/* the SCC handler adds to these */
+ 	dx = macplus_mouse_dx;
+@@ -255,7 +259,11 @@ static int mouse_open(struct input_dev *dev)
+ 	macplus_hard_irq_restore(sr);
+ 	mouse_down = macplus_adb ? adb_down : !(VIA_ORB & PB_BUTTON);
+ 	if (!macplus_adb)		/* (ADB's: the moves come by the VIA) */
++#ifdef CONFIG_SERIAL_MACPLUS_SCC
+ 		macplus_scc_mouse(true, &macplus_dcd[0], &macplus_dcd[1]);
++#else
++		(void)0;
++#endif
+ 	VIA_IFR = VIA_INT_CA1;
+ 	VIA_IER = VIA_IER_SET | VIA_INT_CA1;
+ 	return 0;
+@@ -266,7 +274,11 @@ static void mouse_close(struct input_dev *dev)
+ 	VIA_IER = VIA_INT_CA1;
+ 	VIA_IFR = VIA_INT_CA1;
+ 	if (!macplus_adb)
++#ifdef CONFIG_SERIAL_MACPLUS_SCC
+ 		macplus_scc_mouse(false, NULL, NULL);
++#else
++		(void)0;
++#endif
+ }
+ 
+ #if KCURSOR
 diff --git a/arch/m68k/68000/macplus/radius.c b/arch/m68k/68000/macplus/radius.c
 new file mode 100644
 index 000000000..e39141f4a
@@ -889,7 +939,7 @@ index fa946aacb..a038eb608 100644
  			if (!(*bsr & BSR_DRQ)) {
  				err = pdma_wait();
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index 4ee0e7c0d..d815ceaab 100644
+index 4ee0e7c0d..747ab786d 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
 @@ -27,6 +27,26 @@ config MACPLUS
@@ -919,6 +969,15 @@ index 4ee0e7c0d..d815ceaab 100644
  config MACPLUS_PROF
  	bool "Mac Plus sampling profiler (/proc/pcprof)"
  	depends on MACPLUS && PROC_FS
+@@ -47,7 +67,7 @@ config MACPLUS_BOOTLOG
+ 
+ config MACPLUS_MOUSE
+ 	bool "Mac Plus mouse"
+-	depends on MACPLUS && INPUT && SERIAL_MACPLUS_SCC
++	depends on MACPLUS && INPUT && (SERIAL_MACPLUS_SCC || MACPLUS_RADIUS16)
+ 	default y
+ 	help
+ 	  The mouse on the Mac Plus's mouse port, as an input device
 diff --git a/arch/m68k/Makefile b/arch/m68k/Makefile
 index 4f10cdca4..c677432f2 100644
 --- a/arch/m68k/Makefile
@@ -937,10 +996,10 @@ index 4f10cdca4..c677432f2 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/macplus_radius.config b/arch/m68k/configs/macplus_radius.config
 new file mode 100644
-index 000000000..fb2e460db
+index 000000000..14f09d4f3
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_radius.config
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,25 @@
 +CONFIG_MACPLUS_RADIUS16=y
 +CONFIG_MACPLUS_RADIUS_TINY=y
 +# Reclaim kernel RAM on Mac SE + BlueSCSI (keep DaynaPORT, hd0root, macfat)
@@ -959,6 +1018,13 @@ index 000000000..fb2e460db
 +# CONFIG_SLIP is not set
 +# CONFIG_SLIP_COMPRESSED is not set
 +# CONFIG_MACPLUS_ENSC is not set
++# CONFIG_MTD_ROM is not set
++# No modem/serial port needed on Mac SE + BlueSCSI Wi-Fi (~27 KB kernel RAM saved)
++# CONFIG_SERIAL_MACPLUS_SCC is not set
++# CONFIG_SERIAL_MACPLUS_SCC_CONSOLE is not set
++# CONFIG_SERIAL_CORE is not set
++# CONFIG_SERIAL_CORE_CONSOLE is not set
++CONFIG_BOOTPARAM_STRING="console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
 diff --git a/arch/m68k/include/asm/cacheflush_no.h b/arch/m68k/include/asm/cacheflush_no.h
 index 2731f07e7..21f630664 100644
 --- a/arch/m68k/include/asm/cacheflush_no.h
@@ -1191,7 +1257,7 @@ index 307c0a1d8..6e41c3c91 100644
  #define DEFINE_BPF_PROG_RUN(stack_size) \
  static unsigned int PROG_NAME(stack_size)(const void *ctx, const struct bpf_insn *insn) \
 diff --git a/net/core/filter.c b/net/core/filter.c
-index 2b134830a..34e9c9d6d 100644
+index 2b134830a..2ec6b62b6 100644
 --- a/net/core/filter.c
 +++ b/net/core/filter.c
 @@ -136,6 +136,9 @@ EXPORT_SYMBOL_GPL(copy_bpf_fprog_from_user);
@@ -1214,7 +1280,43 @@ index 2b134830a..34e9c9d6d 100644
  EXPORT_SYMBOL(sk_filter_trim_cap);
  
  BPF_CALL_1(bpf_skb_get_pay_offset, struct sk_buff *, skb)
-@@ -1552,6 +1557,9 @@ struct bpf_prog *__get_filter(struct sock_fprog *fprog, struct sock *sk)
+@@ -1385,6 +1390,9 @@ static struct bpf_prog *bpf_prepare_filter(struct bpf_prog *fp,
+  */
+ int bpf_prog_create(struct bpf_prog **pfp, struct sock_fprog_kern *fprog)
+ {
++#ifdef CONFIG_MACPLUS_RADIUS_TINY
++	return -EOPNOTSUPP;
++#else
+ 	unsigned int fsize = bpf_classic_proglen(fprog);
+ 	struct bpf_prog *fp;
+ 
+@@ -1414,6 +1422,7 @@ int bpf_prog_create(struct bpf_prog **pfp, struct sock_fprog_kern *fprog)
+ 
+ 	*pfp = fp;
+ 	return 0;
++#endif
+ }
+ EXPORT_SYMBOL_GPL(bpf_prog_create);
+ 
+@@ -1431,6 +1440,9 @@ EXPORT_SYMBOL_GPL(bpf_prog_create);
+ int bpf_prog_create_from_user(struct bpf_prog **pfp, struct sock_fprog *fprog,
+ 			      bpf_aux_classic_check_t trans, bool save_orig)
+ {
++#ifdef CONFIG_MACPLUS_RADIUS_TINY
++	return -EOPNOTSUPP;
++#else
+ 	unsigned int fsize = bpf_classic_proglen(fprog);
+ 	struct bpf_prog *fp;
+ 	int err;
+@@ -1468,6 +1480,7 @@ int bpf_prog_create_from_user(struct bpf_prog **pfp, struct sock_fprog *fprog,
+ 
+ 	*pfp = fp;
+ 	return 0;
++#endif
+ }
+ EXPORT_SYMBOL_GPL(bpf_prog_create_from_user);
+ 
+@@ -1552,6 +1565,9 @@ struct bpf_prog *__get_filter(struct sock_fprog *fprog, struct sock *sk)
   */
  int sk_attach_filter(struct sock_fprog *fprog, struct sock *sk)
  {
@@ -1224,7 +1326,7 @@ index 2b134830a..34e9c9d6d 100644
  	struct bpf_prog *prog = __get_filter(fprog, sk);
  	int err;
  
-@@ -1565,7 +1573,9 @@ int sk_attach_filter(struct sock_fprog *fprog, struct sock *sk)
+@@ -1565,7 +1581,9 @@ int sk_attach_filter(struct sock_fprog *fprog, struct sock *sk)
  	}
  
  	return 0;
@@ -1234,7 +1336,7 @@ index 2b134830a..34e9c9d6d 100644
  EXPORT_SYMBOL_GPL(sk_attach_filter);
  
  int sk_reuseport_attach_filter(struct sock_fprog *fprog, struct sock *sk)
-@@ -1598,6 +1608,9 @@ static struct bpf_prog *__get_bpf(u32 ufd, struct sock *sk)
+@@ -1598,6 +1616,9 @@ static struct bpf_prog *__get_bpf(u32 ufd, struct sock *sk)
  
  int sk_attach_bpf(u32 ufd, struct sock *sk)
  {
@@ -1244,7 +1346,7 @@ index 2b134830a..34e9c9d6d 100644
  	struct bpf_prog *prog = __get_bpf(ufd, sk);
  	int err;
  
-@@ -1611,8 +1624,10 @@ int sk_attach_bpf(u32 ufd, struct sock *sk)
+@@ -1611,8 +1632,10 @@ int sk_attach_bpf(u32 ufd, struct sock *sk)
  	}
  
  	return 0;
@@ -1255,7 +1357,7 @@ index 2b134830a..34e9c9d6d 100644
  int sk_reuseport_attach_bpf(u32 ufd, struct sock *sk)
  {
  	struct bpf_prog *prog;
-@@ -11760,6 +11775,9 @@ const struct bpf_prog_ops flow_dissector_prog_ops = {
+@@ -11760,6 +11783,9 @@ const struct bpf_prog_ops flow_dissector_prog_ops = {
  
  int sk_detach_filter(struct sock *sk)
  {
@@ -1265,7 +1367,7 @@ index 2b134830a..34e9c9d6d 100644
  	int ret = -ENOENT;
  	struct sk_filter *filter;
  
-@@ -11775,7 +11793,9 @@ int sk_detach_filter(struct sock *sk)
+@@ -11775,7 +11801,9 @@ int sk_detach_filter(struct sock *sk)
  	}
  
  	return ret;
@@ -1300,3 +1402,24 @@ index b2820f02c..ee98591f7 100644
  struct ethtool_rx_flow_key {
  	struct flow_dissector_key_basic			basic;
  	union {
+diff --git a/net/ipv4/nexthop.c b/net/ipv4/nexthop.c
+index 42e55b5a7..428fa8fb6 100644
+--- a/net/ipv4/nexthop.c
++++ b/net/ipv4/nexthop.c
+@@ -4219,6 +4219,9 @@ static const struct rtnl_msg_handler nexthop_rtnl_msg_handlers[] __initconst = {
+ 
+ static int __init nexthop_init(void)
+ {
++#ifdef CONFIG_MACPLUS_RADIUS_TINY
++	return 0;
++#else
+ 	int err;
+ 
+ 	err = register_pernet_subsys(&nexthop_net_ops);
+@@ -4236,5 +4239,6 @@ static int __init nexthop_init(void)
+ err_unregister_pernet:
+ 	unregister_pernet_subsys(&nexthop_net_ops);
+ 	return err;
++#endif
+ }
+ subsys_initcall(nexthop_init);
