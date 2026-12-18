@@ -180,7 +180,9 @@ RC
 fi
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
-[ -n "$NET" ] && echo "mount -t macfat auto /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
+# Pin Home to SCSI ID 1 so a second FAT disk (NugWiki corpus on scsi2) is not
+# grabbed by auto-probe. NugWiki's make hda appends the scsi2 mount.
+[ -n "$NET" ] && echo "mount -t macfat scsi1 /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin

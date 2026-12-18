@@ -145,16 +145,18 @@ index 000000000..e4ead7838
 +#endif
 diff --git a/fs/macfat/diskio_scsi.c b/fs/macfat/diskio_scsi.c
 new file mode 100644
-index 000000000..4f9dae28a
+index 000000000..000000000
 --- /dev/null
 +++ b/fs/macfat/diskio_scsi.c
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,539 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Low-level SCSI disk I/O for fs/macfat, talking directly to the Mac Plus/SE
 + * NCR 5380 SCSI primitives (arch/m68k/68000/macplus/scsi.c) with no Linux
 + * block layer. Supports MBR-partitioned and superfloppy FAT12/16/32 disks
 + * on BlueSCSI and Snow.
++ *
++ * Up to FF_VOLUMES concurrent mounts (Home + NugWiki corpus).
 + */
 +#include <linux/kernel.h>
 +#include <linux/string.h>
@@ -174,9 +176,42 @@ index 000000000..4f9dae28a
 +#define MACFAT_MAX_SECTORS	16	/* up to 8 KB per READ(10)/WRITE(10) */
 +#endif
 +
-+static struct macfat_scsi_dev cur_dev = {
-+	.scsi_id = -1,
-+};
++static struct macfat_scsi_dev macfat_devs[FF_VOLUMES];
++
++static void macfat_devs_init(void)
++{
++	static bool inited;
++	int i;
++
++	if (inited)
++		return;
++	for (i = 0; i < FF_VOLUMES; i++)
++		macfat_devs[i].scsi_id = -1;
++	inited = true;
++}
++
++static bool scsi_id_attached(int id)
++{
++	int i;
++
++	for (i = 0; i < FF_VOLUMES; i++) {
++		if (macfat_devs[i].scsi_id == id)
++			return true;
++	}
++	return false;
++}
++
++static int alloc_pdrv(void)
++{
++	int i;
++
++	macfat_devs_init();
++	for (i = 0; i < FF_VOLUMES; i++) {
++		if (macfat_devs[i].scsi_id < 0)
++			return i;
++	}
++	return -EBUSY;
++}
 +
 +static int scsi_request_sense(int id, u8 sense[18])
 +{
@@ -507,13 +542,14 @@ index 000000000..4f9dae28a
 +}
 +
 +int macfat_scsi_attach(int req_id, int req_part, bool ro,
-+		       struct macfat_scsi_dev *out)
++		       struct macfat_scsi_dev *out, u8 *pdrv_out)
 +{
 +	struct macfat_scsi_dev dev;
-+	int id, r;
++	int id, r, pdrv;
 +
-+	if (cur_dev.scsi_id >= 0)
-+		return -EBUSY;
++	pdrv = alloc_pdrv();
++	if (pdrv < 0)
++		return pdrv;
 +
 +	if (req_id >= 0) {
 +		if (req_id >= MAC_SCSI_HOST_ID)
@@ -523,53 +559,69 @@ index 000000000..4f9dae28a
 +				req_id);
 +			return -EBUSY;
 +		}
++		if (scsi_id_attached(req_id))
++			return -EBUSY;
 +		memset(&dev, 0, sizeof(dev));
 +		r = probe_target_fat(req_id, req_part, ro, &dev);
 +		if (r)
 +			return r;
-+		cur_dev = dev;
++		macfat_devs[pdrv] = dev;
 +		if (out)
 +			*out = dev;
++		if (pdrv_out)
++			*pdrv_out = (u8)pdrv;
 +		return 0;
 +	}
 +
-+	/* Auto-probe SCSI IDs 0..6, skipping boot disk and empty IDs */
++	/* Auto-probe SCSI IDs 0..6, skipping boot / already-mounted / empty */
 +	for (id = 0; id < MAC_SCSI_HOST_ID; id++) {
 +		if (id == macplus_boot_scsi)
++			continue;
++		if (scsi_id_attached(id))
 +			continue;
 +		if (mac_scsi_empty & (1 << id))
 +			continue;
 +		memset(&dev, 0, sizeof(dev));
 +		if (probe_target_fat(id, req_part, ro, &dev) == 0) {
-+			cur_dev = dev;
++			macfat_devs[pdrv] = dev;
 +			if (out)
 +				*out = dev;
++			if (pdrv_out)
++				*pdrv_out = (u8)pdrv;
 +			return 0;
 +		}
 +	}
 +	return -ENODEV;
 +}
 +
-+void macfat_scsi_detach(void)
++void macfat_scsi_detach(u8 pdrv)
 +{
-+	cur_dev.scsi_id = -1;
-+	cur_dev.disk_sectors = 0;
-+	cur_dev.part_lba = 0;
-+	cur_dev.part_sectors = 0;
-+}
-+
-+const struct macfat_scsi_dev *macfat_scsi_current(void)
-+{
-+	return cur_dev.scsi_id >= 0 ? &cur_dev : NULL;
++	if (pdrv >= FF_VOLUMES)
++		return;
++	macfat_devs[pdrv].scsi_id = -1;
++	macfat_devs[pdrv].disk_sectors = 0;
++	macfat_devs[pdrv].part_lba = 0;
++	macfat_devs[pdrv].part_sectors = 0;
 +}
 +
 +/* ---- ChaN FatFs diskio callbacks ---- */
 +
++static struct macfat_scsi_dev *dev_for(BYTE pdrv)
++{
++	if (pdrv >= FF_VOLUMES)
++		return NULL;
++	if (macfat_devs[pdrv].scsi_id < 0)
++		return NULL;
++	return &macfat_devs[pdrv];
++}
++
 +DSTATUS disk_status(BYTE pdrv)
 +{
-+	if (pdrv != 0 || cur_dev.scsi_id < 0)
++	struct macfat_scsi_dev *d = dev_for(pdrv);
++
++	if (!d)
 +		return STA_NOINIT;
-+	return cur_dev.ro ? STA_PROTECT : 0;
++	return d->ro ? STA_PROTECT : 0;
 +}
 +
 +DSTATUS disk_initialize(BYTE pdrv)
@@ -579,46 +631,52 @@ index 000000000..4f9dae28a
 +
 +DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
 +{
-+	if (pdrv != 0 || cur_dev.scsi_id < 0)
++	struct macfat_scsi_dev *d = dev_for(pdrv);
++
++	if (!d)
 +		return RES_NOTRDY;
 +	if (count == 0)
 +		return RES_OK;
-+	if (sector >= cur_dev.part_sectors ||
-+	    count > cur_dev.part_sectors - sector)
++	if (sector >= d->part_sectors ||
++	    count > d->part_sectors - sector)
 +		return RES_PARERR;
-+	if (scsi_rw_sectors(cur_dev.scsi_id, false,
-+			    cur_dev.part_lba + (u32)sector, count, buff))
++	if (scsi_rw_sectors(d->scsi_id, false,
++			    d->part_lba + (u32)sector, count, buff))
 +		return RES_ERROR;
 +	return RES_OK;
 +}
 +
 +DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
 +{
-+	if (pdrv != 0 || cur_dev.scsi_id < 0)
++	struct macfat_scsi_dev *d = dev_for(pdrv);
++
++	if (!d)
 +		return RES_NOTRDY;
-+	if (cur_dev.ro)
++	if (d->ro)
 +		return RES_WRPRT;
 +	if (count == 0)
 +		return RES_OK;
-+	if (sector >= cur_dev.part_sectors ||
-+	    count > cur_dev.part_sectors - sector)
++	if (sector >= d->part_sectors ||
++	    count > d->part_sectors - sector)
 +		return RES_PARERR;
-+	if (scsi_rw_sectors(cur_dev.scsi_id, true,
-+			    cur_dev.part_lba + (u32)sector, count, (u8 *)buff))
++	if (scsi_rw_sectors(d->scsi_id, true,
++			    d->part_lba + (u32)sector, count, (u8 *)buff))
 +		return RES_ERROR;
 +	return RES_OK;
 +}
 +
 +DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
 +{
-+	if (pdrv != 0 || cur_dev.scsi_id < 0)
++	struct macfat_scsi_dev *d = dev_for(pdrv);
++
++	if (!d)
 +		return RES_NOTRDY;
 +
 +	switch (cmd) {
 +	case CTRL_SYNC:
 +		return RES_OK;
 +	case GET_SECTOR_COUNT:
-+		*(LBA_t *)buff = cur_dev.part_sectors;
++		*(LBA_t *)buff = d->part_sectors;
 +		return RES_OK;
 +	case GET_SECTOR_SIZE:
 +		*(WORD *)buff = 512;
@@ -8188,15 +8246,18 @@ index 000000000..c858495bc
 +#endif /* FF_DEFINED */
 diff --git a/fs/macfat/ffconf.h b/fs/macfat/ffconf.h
 new file mode 100644
-index 000000000..8b8161f31
+index 000000000..000000000
 --- /dev/null
 +++ b/fs/macfat/ffconf.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,52 @@
 +/* SPDX-License-Identifier: BSD-1-Clause */
 +/*
 + * ChaN FatFs R0.15a configuration for Nugget Linux (68000, 4 MB, no MMU).
 + * Tuned for minimal RAM footprint, heap-allocated LFN buffers (small kernel
 + * stack), UTF-8 filenames, and single shared sector buffer per volume.
++ *
++ * Two volumes: Home (scsi1) + optional NugWiki corpus (scsi2).
++ * Fast seek (CLMT) avoids rewalking FAT chains on large corpus files.
 + */
 +#define FFCONF_DEF	5380	/* Revision ID */
 +
@@ -8204,7 +8265,7 @@ index 000000000..8b8161f31
 +#define FF_FS_MINIMIZE	0
 +#define FF_USE_FIND	0
 +#define FF_USE_MKFS	0
-+#define FF_USE_FASTSEEK	0
++#define FF_USE_FASTSEEK	1
 +#define FF_USE_EXPAND	0
 +#define FF_USE_CHMOD	0
 +#define FF_USE_LABEL	0
@@ -8222,7 +8283,7 @@ index 000000000..8b8161f31
 +#define FF_SFN_BUF	12
 +#define FF_FS_RPATH	0
 +
-+#define FF_VOLUMES	1
++#define FF_VOLUMES	2	/* Home + NugWiki corpus */
 +#define FF_STR_VOLUME_ID 0
 +#define FF_MULTI_PARTITION 0
 +#define FF_MIN_SS	512
@@ -8238,7 +8299,7 @@ index 000000000..8b8161f31
 +#define FF_NORTC_MDAY	1
 +#define FF_NORTC_YEAR	2026
 +#define FF_FS_NOFSINFO	0
-+#define FF_FS_LOCK	0	/* serialized by macfat_sb_info.lock */
++#define FF_FS_LOCK	0	/* serialized by macfat_ops_lock */
 +#define FF_FS_REENTRANT	0
 +#define FF_FS_TIMEOUT	1000
 diff --git a/fs/macfat/ffunicode.c b/fs/macfat/ffunicode.c
@@ -23842,10 +23903,10 @@ index 000000000..e6bcacae6
 +#endif /* #if FF_USE_LFN != 0 */
 diff --git a/fs/macfat/macfat_scsi.h b/fs/macfat/macfat_scsi.h
 new file mode 100644
-index 000000000..c76a07259
+index 000000000..000000000
 --- /dev/null
 +++ b/fs/macfat/macfat_scsi.h
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,31 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _MACFAT_SCSI_H
 +#define _MACFAT_SCSI_H
@@ -23864,24 +23925,25 @@ index 000000000..c76a07259
 +};
 +
 +/*
-+ * Probe and attach a SCSI target containing a FAT12/16/32 filesystem.
++ * Probe and attach a SCSI target containing a FAT12/16/32 filesystem onto a
++ * free FatFs physical drive (0 .. FF_VOLUMES-1).
 + * req_id:   0..6 for a specific SCSI target, or -1 to auto-probe (skipping
-+ *           macplus_boot_scsi and non-disk targets).
++ *           macplus_boot_scsi, already-attached IDs, and non-disk targets).
 + * req_part: 0 for raw superfloppy, 1..4 for explicit MBR partition, or -1
 + *           for auto-detect (MBR FAT partition first, then superfloppy).
++ * pdrv_out: receives the FatFs physical drive number on success.
 + */
 +int macfat_scsi_attach(int req_id, int req_part, bool ro,
-+		       struct macfat_scsi_dev *out);
-+void macfat_scsi_detach(void);
-+const struct macfat_scsi_dev *macfat_scsi_current(void);
++		       struct macfat_scsi_dev *out, u8 *pdrv_out);
++void macfat_scsi_detach(u8 pdrv);
 +
 +#endif /* _MACFAT_SCSI_H */
 diff --git a/fs/macfat/macfat_vfs.c b/fs/macfat/macfat_vfs.c
 new file mode 100644
-index 000000000..fe3ab432c
+index 000000000..000000000
 --- /dev/null
 +++ b/fs/macfat/macfat_vfs.c
-@@ -0,0 +1,1112 @@
+@@ -0,0 +1,1181 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * macfat: lightweight FAT16/FAT32 VFS filesystem for Nugget Linux on the
@@ -23892,10 +23954,13 @@ index 000000000..fe3ab432c
 + * mount/read/write access to a BlueSCSI FAT32 disk image in ~30 KB of RAM.
 + *
 + * Usage:
-+ *   mount -t macfat scsi1 /mnt          # explicit SCSI ID 1
-+ *   mount -t macfat auto /mnt           # auto-probe first non-boot FAT disk
++ *   mount -t macfat scsi1 /root         # Home (SCSI ID 1)
++ *   mount -t macfat -o ro scsi2 /root/nugwiki  # NugWiki corpus (SCSI ID 2)
++ *   mount -t macfat auto /mnt           # auto-probe next free non-boot FAT disk
 + *   mount -t macfat -o id=1,part=1 scsi1 /mnt
-+ *   mount -t macfat -o ro scsi1 /mnt
++ *
++ * Up to FF_VOLUMES concurrent mounts. FatFs is not reentrant, so all FatFs
++ * calls are serialized on macfat_ops_lock (fine: one SCSI bus anyway).
 + */
 +#include <linux/fs.h>
 +#include <linux/fs_context.h>
@@ -23925,6 +23990,10 @@ index 000000000..fe3ab432c
 +#define MACFAT_IO_CHUNK		4096
 +#endif
 +#define MACFAT_PATH_MAX		300
++/* Build CLMT for files at least this large (titles.idx / article shards). */
++#define MACFAT_FASTSEEK_MIN	(64 * 1024)
++/* Cap CLMT RAM: 256 dwords (~1 KiB) covers highly fragmented mid-size files. */
++#define MACFAT_CLMT_MAX		256
 +
 +struct macfat_mount_opts {
 +	int scsi_id;		/* -1 = auto */
@@ -23932,10 +24001,11 @@ index 000000000..fe3ab432c
 +};
 +
 +struct macfat_sb_info {
-+	struct mutex lock;	/* serializes all FatFs + scratch buffer use */
 +	FATFS fs;
 +	struct macfat_scsi_dev dev;
 +	struct macfat_mount_opts opts;
++	u8 pdrv;		/* FatFs physical drive 0 .. FF_VOLUMES-1 */
++	char vol_prefix[4];	/* "0:" / "1:" */
 +	/* Scratch buffers kept off the small 68000 kernel stack */
 +	FIL tmp_fil;
 +	FILINFO fno_buf;
@@ -23944,14 +24014,20 @@ index 000000000..fe3ab432c
 +	u8 io_buf[MACFAT_IO_CHUNK];
 +};
 +
++struct macfat_file {
++	FIL fp;
++	DWORD *cltbl;		/* optional fast-seek cluster map */
++};
++
 +struct macfat_dir_handle {
 +	DIR dp;
 +	loff_t next_pos;	/* -1 = needs rewind */
 +	bool opened;
 +};
 +
++/* FatFs is not reentrant across volumes; one lock for all mounts. */
++static DEFINE_MUTEX(macfat_ops_lock);
 +static DEFINE_MUTEX(macfat_mount_lock);
-+static bool macfat_is_mounted;
 +
 +/* ---- FatFs OS hooks ---- */
 +
@@ -24028,13 +24104,35 @@ index 000000000..fe3ab432c
 +	return ts;
 +}
 +
-+static char *macfat_build_path(struct dentry *dentry, char *buf, int buflen)
++/*
++ * Build a FatFs path with volume prefix ("0:/foo"). dentry_path_raw writes
++ * near the end of buf; we leave 2 bytes at the front for "N:".
++ */
++static char *macfat_build_path(struct macfat_sb_info *sbi, struct dentry *dentry,
++			       char *buf, int buflen)
 +{
-+	char *p = dentry_path_raw(dentry, buf, buflen);
++	char *p;
 +
++	if (buflen < 4)
++		return ERR_PTR(-ENAMETOOLONG);
++	p = dentry_path_raw(dentry, buf + 2, buflen - 2);
 +	if (IS_ERR(p))
 +		return p;
++	p -= 2;
++	p[0] = sbi->vol_prefix[0];
++	p[1] = ':';
 +	return p;
++}
++
++static void macfat_vol_root(struct macfat_sb_info *sbi, char *buf, int buflen)
++{
++	if (buflen < 4) {
++		buf[0] = '\0';
++		return;
++	}
++	buf[0] = sbi->vol_prefix[0];
++	buf[1] = ':';
++	buf[2] = '\0';
 +}
 +
 +static const struct inode_operations macfat_dir_iops;
@@ -24076,10 +24174,35 @@ index 000000000..fe3ab432c
 +
 +/* ---- Regular file operations ---- */
 +
++static void macfat_try_fastseek(struct macfat_file *mf)
++{
++	DWORD *tbl;
++	FRESULT fr;
++	FSIZE_t sz;
++
++	sz = f_size(&mf->fp);
++	if (sz < MACFAT_FASTSEEK_MIN)
++		return;
++
++	tbl = kmalloc(MACFAT_CLMT_MAX * sizeof(DWORD), GFP_KERNEL);
++	if (!tbl)
++		return;
++	tbl[0] = MACFAT_CLMT_MAX;
++	mf->fp.cltbl = tbl;
++	fr = f_lseek(&mf->fp, CREATE_LINKMAP);
++	if (fr == FR_OK) {
++		mf->cltbl = tbl;
++		return;
++	}
++	/* Table too small or other error — fall back to slow seek */
++	mf->fp.cltbl = NULL;
++	kfree(tbl);
++}
++
 +static int macfat_file_open(struct inode *inode, struct file *file)
 +{
 +	struct macfat_sb_info *sbi = inode->i_sb->s_fs_info;
-+	FIL *fp;
++	struct macfat_file *mf;
 +	char *path;
 +	BYTE mode = FA_READ;
 +	FRESULT fr;
@@ -24091,50 +24214,52 @@ index 000000000..fe3ab432c
 +		mode |= FA_WRITE;
 +	}
 +
-+	fp = kzalloc(sizeof(*fp), GFP_KERNEL);
-+	if (!fp)
++	mf = kzalloc(sizeof(*mf), GFP_KERNEL);
++	if (!mf)
 +		return -ENOMEM;
 +
-+	mutex_lock(&sbi->lock);
-+	path = macfat_build_path(file->f_path.dentry,
++	mutex_lock(&macfat_ops_lock);
++	path = macfat_build_path(sbi, file->f_path.dentry,
 +				 sbi->path_buf, sizeof(sbi->path_buf));
 +	if (IS_ERR(path)) {
 +		ret = PTR_ERR(path);
 +		goto out_unlock;
 +	}
 +
-+	fr = f_open(fp, path, mode);
++	fr = f_open(&mf->fp, path, mode);
 +	if (fr != FR_OK) {
 +		ret = fr_to_errno(fr);
 +		goto out_unlock;
 +	}
 +
-+	i_size_write(inode, f_size(fp));
-+	inode->i_blocks = (f_size(fp) + 511) >> 9;
-+	file->private_data = fp;
++	macfat_try_fastseek(mf);
++
++	i_size_write(inode, f_size(&mf->fp));
++	inode->i_blocks = (f_size(&mf->fp) + 511) >> 9;
++	file->private_data = mf;
 +
 +out_unlock:
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	if (ret)
-+		kfree(fp);
++		kfree(mf);
 +	return ret;
 +}
 +
 +static int macfat_file_release(struct inode *inode, struct file *file)
 +{
-+	struct macfat_sb_info *sbi = inode->i_sb->s_fs_info;
-+	FIL *fp = file->private_data;
++	struct macfat_file *mf = file->private_data;
 +
-+	if (!fp)
++	if (!mf)
 +		return 0;
 +
-+	mutex_lock(&sbi->lock);
-+	i_size_write(inode, f_size(fp));
-+	inode->i_blocks = (f_size(fp) + 511) >> 9;
-+	f_close(fp);
-+	mutex_unlock(&sbi->lock);
++	mutex_lock(&macfat_ops_lock);
++	i_size_write(inode, f_size(&mf->fp));
++	inode->i_blocks = (f_size(&mf->fp) + 511) >> 9;
++	f_close(&mf->fp);
++	mutex_unlock(&macfat_ops_lock);
 +
-+	kfree(fp);
++	kfree(mf->cltbl);
++	kfree(mf);
 +	file->private_data = NULL;
 +	return 0;
 +}
@@ -24144,12 +24269,14 @@ index 000000000..fe3ab432c
 +	struct file *file = iocb->ki_filp;
 +	struct inode *inode = file_inode(file);
 +	struct macfat_sb_info *sbi = inode->i_sb->s_fs_info;
-+	FIL *fp = file->private_data;
++	struct macfat_file *mf = file->private_data;
++	FIL *fp;
 +	ssize_t total = 0;
 +	int ret = 0;
 +
-+	if (!fp)
++	if (!mf)
 +		return -EBADF;
++	fp = &mf->fp;
 +	if (iocb->ki_pos < 0)
 +		return -EINVAL;
 +
@@ -24159,31 +24286,31 @@ index 000000000..fe3ab432c
 +		UINT br = 0;
 +		FRESULT fr;
 +
-+		mutex_lock(&sbi->lock);
++		mutex_lock(&macfat_ops_lock);
 +		if (iocb->ki_pos >= (loff_t)f_size(fp)) {
-+			mutex_unlock(&sbi->lock);
++			mutex_unlock(&macfat_ops_lock);
 +			break;
 +		}
 +		if (f_tell(fp) != (FSIZE_t)iocb->ki_pos) {
 +			fr = f_lseek(fp, (FSIZE_t)iocb->ki_pos);
 +			if (fr != FR_OK) {
 +				ret = fr_to_errno(fr);
-+				mutex_unlock(&sbi->lock);
++				mutex_unlock(&macfat_ops_lock);
 +				break;
 +			}
 +		}
 +		fr = f_read(fp, sbi->io_buf, (UINT)chunk, &br);
 +		if (fr != FR_OK) {
 +			ret = fr_to_errno(fr);
-+			mutex_unlock(&sbi->lock);
++			mutex_unlock(&macfat_ops_lock);
 +			break;
 +		}
 +		if (br == 0) {
-+			mutex_unlock(&sbi->lock);
++			mutex_unlock(&macfat_ops_lock);
 +			break;
 +		}
 +		copied = copy_to_iter(sbi->io_buf, br, to);
-+		mutex_unlock(&sbi->lock);
++		mutex_unlock(&macfat_ops_lock);
 +
 +		iocb->ki_pos += copied;
 +		total += copied;
@@ -24204,12 +24331,14 @@ index 000000000..fe3ab432c
 +	struct file *file = iocb->ki_filp;
 +	struct inode *inode = file_inode(file);
 +	struct macfat_sb_info *sbi = inode->i_sb->s_fs_info;
-+	FIL *fp = file->private_data;
++	struct macfat_file *mf = file->private_data;
++	FIL *fp;
 +	ssize_t total = 0;
 +	int ret = 0;
 +
-+	if (!fp)
++	if (!mf)
 +		return -EBADF;
++	fp = &mf->fp;
 +	if (sb_rdonly(inode->i_sb))
 +		return -EROFS;
 +	if (iocb->ki_pos < 0)
@@ -24221,21 +24350,21 @@ index 000000000..fe3ab432c
 +		UINT bw = 0;
 +		FRESULT fr;
 +
-+		mutex_lock(&sbi->lock);
++		mutex_lock(&macfat_ops_lock);
 +		if ((iocb->ki_flags & IOCB_APPEND) ||
 +		    (file->f_flags & O_APPEND))
 +			iocb->ki_pos = (loff_t)f_size(fp);
 +		copied = copy_from_iter(sbi->io_buf, chunk, from);
 +		if (copied == 0) {
 +			ret = -EFAULT;
-+			mutex_unlock(&sbi->lock);
++			mutex_unlock(&macfat_ops_lock);
 +			break;
 +		}
 +		if (f_tell(fp) != (FSIZE_t)iocb->ki_pos) {
 +			fr = f_lseek(fp, (FSIZE_t)iocb->ki_pos);
 +			if (fr != FR_OK) {
 +				ret = fr_to_errno(fr);
-+				mutex_unlock(&sbi->lock);
++				mutex_unlock(&macfat_ops_lock);
 +				break;
 +			}
 +		}
@@ -24244,10 +24373,10 @@ index 000000000..fe3ab432c
 +		inode->i_blocks = (f_size(fp) + 511) >> 9;
 +		if (fr != FR_OK) {
 +			ret = fr_to_errno(fr);
-+			mutex_unlock(&sbi->lock);
++			mutex_unlock(&macfat_ops_lock);
 +			break;
 +		}
-+		mutex_unlock(&sbi->lock);
++		mutex_unlock(&macfat_ops_lock);
 +
 +		iocb->ki_pos += bw;
 +		total += bw;
@@ -24267,16 +24396,17 @@ index 000000000..fe3ab432c
 +static int macfat_file_fsync(struct file *file, loff_t start, loff_t end,
 +			     int datasync)
 +{
-+	struct inode *inode = file_inode(file);
-+	struct macfat_sb_info *sbi = inode->i_sb->s_fs_info;
-+	FIL *fp = file->private_data;
++	struct macfat_file *mf = file->private_data;
 +	FRESULT fr;
 +
-+	if (!fp)
++	(void)start;
++	(void)end;
++	(void)datasync;
++	if (!mf)
 +		return 0;
-+	mutex_lock(&sbi->lock);
-+	fr = f_sync(fp);
-+	mutex_unlock(&sbi->lock);
++	mutex_lock(&macfat_ops_lock);
++	fr = f_sync(&mf->fp);
++	mutex_unlock(&macfat_ops_lock);
 +	return fr_to_errno(fr);
 +}
 +
@@ -24311,10 +24441,11 @@ index 000000000..fe3ab432c
 +		if (attr->ia_size > (loff_t)0xffffffffU)
 +			return -EFBIG;
 +
-+		mutex_lock(&sbi->lock);
++		mutex_lock(&macfat_ops_lock);
 +		if ((attr->ia_valid & ATTR_FILE) && attr->ia_file &&
 +		    attr->ia_file->private_data) {
-+			FIL *fp = attr->ia_file->private_data;
++			struct macfat_file *mf = attr->ia_file->private_data;
++			FIL *fp = &mf->fp;
 +
 +			if ((FSIZE_t)attr->ia_size != f_size(fp)) {
 +				fr = f_lseek(fp, (FSIZE_t)attr->ia_size);
@@ -24325,7 +24456,7 @@ index 000000000..fe3ab432c
 +				err = fr_to_errno(fr);
 +			}
 +		} else {
-+			char *path = macfat_build_path(dentry, sbi->path_buf,
++			char *path = macfat_build_path(sbi, dentry, sbi->path_buf,
 +						       sizeof(sbi->path_buf));
 +			if (IS_ERR(path)) {
 +				err = PTR_ERR(path);
@@ -24346,7 +24477,7 @@ index 000000000..fe3ab432c
 +			i_size_write(inode, attr->ia_size);
 +			inode->i_blocks = (attr->ia_size + 511) >> 9;
 +		}
-+		mutex_unlock(&sbi->lock);
++		mutex_unlock(&macfat_ops_lock);
 +		if (err)
 +			return err;
 +	}
@@ -24377,15 +24508,15 @@ index 000000000..fe3ab432c
 +
 +static int macfat_dir_release(struct inode *inode, struct file *file)
 +{
-+	struct macfat_sb_info *sbi = inode->i_sb->s_fs_info;
 +	struct macfat_dir_handle *dh = file->private_data;
 +
++	(void)inode;
 +	if (!dh)
 +		return 0;
 +	if (dh->opened) {
-+		mutex_lock(&sbi->lock);
++		mutex_lock(&macfat_ops_lock);
 +		f_closedir(&dh->dp);
-+		mutex_unlock(&sbi->lock);
++		mutex_unlock(&macfat_ops_lock);
 +	}
 +	kfree(dh);
 +	file->private_data = NULL;
@@ -24425,13 +24556,13 @@ index 000000000..fe3ab432c
 +		ctx->pos = 2;
 +	}
 +
-+	mutex_lock(&sbi->lock);
++	mutex_lock(&macfat_ops_lock);
 +	if (!dh->opened || dh->next_pos < 0 || ctx->pos < dh->next_pos) {
 +		if (dh->opened) {
 +			f_closedir(&dh->dp);
 +			dh->opened = false;
 +		}
-+		path = macfat_build_path(file->f_path.dentry,
++		path = macfat_build_path(sbi, file->f_path.dentry,
 +					 sbi->path_buf, sizeof(sbi->path_buf));
 +		if (IS_ERR(path)) {
 +			ret = PTR_ERR(path);
@@ -24482,7 +24613,7 @@ index 000000000..fe3ab432c
 +	}
 +
 +out_unlock:
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	return ret;
 +}
 +
@@ -24502,10 +24633,10 @@ index 000000000..fe3ab432c
 +	char *path;
 +	FRESULT fr;
 +
-+	mutex_lock(&sbi->lock);
-+	path = macfat_build_path(dentry, sbi->path_buf, sizeof(sbi->path_buf));
++	mutex_lock(&macfat_ops_lock);
++	path = macfat_build_path(sbi, dentry, sbi->path_buf, sizeof(sbi->path_buf));
 +	if (IS_ERR(path)) {
-+		mutex_unlock(&sbi->lock);
++		mutex_unlock(&macfat_ops_lock);
 +		return ERR_CAST(path);
 +	}
 +
@@ -24518,12 +24649,12 @@ index 000000000..fe3ab432c
 +		inode = macfat_make_inode(dir->i_sb, is_dir,
 +					  is_dir ? 0 : sbi->fno_buf.fsize,
 +					  ts, 0);
-+		mutex_unlock(&sbi->lock);
++		mutex_unlock(&macfat_ops_lock);
 +		if (!inode)
 +			return ERR_PTR(-ENOMEM);
 +		return d_splice_alias(inode, dentry);
 +	}
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +
 +	if (fr == FR_NO_FILE || fr == FR_NO_PATH) {
 +		d_add(dentry, NULL);
@@ -24545,8 +24676,8 @@ index 000000000..fe3ab432c
 +	if (sb_rdonly(dir->i_sb))
 +		return -EROFS;
 +
-+	mutex_lock(&sbi->lock);
-+	path = macfat_build_path(dentry, sbi->path_buf, sizeof(sbi->path_buf));
++	mutex_lock(&macfat_ops_lock);
++	path = macfat_build_path(sbi, dentry, sbi->path_buf, sizeof(sbi->path_buf));
 +	if (IS_ERR(path)) {
 +		ret = PTR_ERR(path);
 +		goto out_unlock;
@@ -24569,7 +24700,7 @@ index 000000000..fe3ab432c
 +	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
 +
 +out_unlock:
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	return ret;
 +}
 +
@@ -24586,8 +24717,8 @@ index 000000000..fe3ab432c
 +	if (sb_rdonly(dir->i_sb))
 +		return ERR_PTR(-EROFS);
 +
-+	mutex_lock(&sbi->lock);
-+	path = macfat_build_path(dentry, sbi->path_buf, sizeof(sbi->path_buf));
++	mutex_lock(&macfat_ops_lock);
++	path = macfat_build_path(sbi, dentry, sbi->path_buf, sizeof(sbi->path_buf));
 +	if (IS_ERR(path)) {
 +		ret = PTR_ERR(path);
 +		goto out_unlock;
@@ -24610,7 +24741,7 @@ index 000000000..fe3ab432c
 +	inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir));
 +
 +out_unlock:
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	return ERR_PTR(ret);
 +}
 +
@@ -24625,8 +24756,8 @@ index 000000000..fe3ab432c
 +	if (sb_rdonly(dir->i_sb))
 +		return -EROFS;
 +
-+	mutex_lock(&sbi->lock);
-+	path = macfat_build_path(dentry, sbi->path_buf, sizeof(sbi->path_buf));
++	mutex_lock(&macfat_ops_lock);
++	path = macfat_build_path(sbi, dentry, sbi->path_buf, sizeof(sbi->path_buf));
 +	if (IS_ERR(path)) {
 +		ret = PTR_ERR(path);
 +		goto out_unlock;
@@ -24640,7 +24771,7 @@ index 000000000..fe3ab432c
 +	}
 +
 +out_unlock:
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	return ret;
 +}
 +
@@ -24655,8 +24786,8 @@ index 000000000..fe3ab432c
 +	if (sb_rdonly(dir->i_sb))
 +		return -EROFS;
 +
-+	mutex_lock(&sbi->lock);
-+	path = macfat_build_path(dentry, sbi->path_buf, sizeof(sbi->path_buf));
++	mutex_lock(&macfat_ops_lock);
++	path = macfat_build_path(sbi, dentry, sbi->path_buf, sizeof(sbi->path_buf));
 +	if (IS_ERR(path)) {
 +		ret = PTR_ERR(path);
 +		goto out_unlock;
@@ -24674,7 +24805,7 @@ index 000000000..fe3ab432c
 +	}
 +
 +out_unlock:
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	return ret;
 +}
 +
@@ -24693,14 +24824,14 @@ index 000000000..fe3ab432c
 +	if (flags & ~RENAME_NOREPLACE)
 +		return -EINVAL;
 +
-+	mutex_lock(&sbi->lock);
-+	old_path = macfat_build_path(old_dentry, sbi->path_buf,
++	mutex_lock(&macfat_ops_lock);
++	old_path = macfat_build_path(sbi, old_dentry, sbi->path_buf,
 +				     sizeof(sbi->path_buf));
 +	if (IS_ERR(old_path)) {
 +		ret = PTR_ERR(old_path);
 +		goto out_unlock;
 +	}
-+	new_path = macfat_build_path(new_dentry, sbi->path_buf2,
++	new_path = macfat_build_path(sbi, new_dentry, sbi->path_buf2,
 +				     sizeof(sbi->path_buf2));
 +	if (IS_ERR(new_path)) {
 +		ret = PTR_ERR(new_path);
@@ -24729,7 +24860,7 @@ index 000000000..fe3ab432c
 +	}
 +
 +out_unlock:
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	return ret;
 +}
 +
@@ -24752,8 +24883,9 @@ index 000000000..fe3ab432c
 +	FATFS *fs = NULL;
 +	FRESULT fr;
 +
-+	mutex_lock(&sbi->lock);
-+	fr = f_getfree("", &fre_clst, &fs);
++	mutex_lock(&macfat_ops_lock);
++	macfat_vol_root(sbi, sbi->path_buf, sizeof(sbi->path_buf));
++	fr = f_getfree(sbi->path_buf, &fre_clst, &fs);
 +	if (fr == FR_OK && fs) {
 +		buf->f_type = MSDOS_SUPER_MAGIC;
 +		buf->f_bsize = (long)fs->csize * 512;
@@ -24762,7 +24894,7 @@ index 000000000..fe3ab432c
 +		buf->f_bavail = fre_clst;
 +		buf->f_namelen = FF_MAX_LFN;
 +	}
-+	mutex_unlock(&sbi->lock);
++	mutex_unlock(&macfat_ops_lock);
 +	return fr_to_errno(fr);
 +}
 +
@@ -24866,33 +24998,29 @@ index 000000000..fe3ab432c
 +	if (!sbi)
 +		return -ENOMEM;
 +
-+	mutex_init(&sbi->lock);
 +	sbi->opts = *opts;
 +
 +	mutex_lock(&macfat_mount_lock);
-+	if (macfat_is_mounted) {
-+		mutex_unlock(&macfat_mount_lock);
-+		kfree(sbi);
-+		return -EBUSY;
-+	}
-+
-+	ret = macfat_scsi_attach(req_id, opts->part, ro, &sbi->dev);
++	ret = macfat_scsi_attach(req_id, opts->part, ro, &sbi->dev, &sbi->pdrv);
 +	if (ret) {
 +		mutex_unlock(&macfat_mount_lock);
 +		kfree(sbi);
 +		return ret;
 +	}
++	sbi->vol_prefix[0] = '0' + sbi->pdrv;
++	sbi->vol_prefix[1] = ':';
++	sbi->vol_prefix[2] = '\0';
 +
-+	fr = f_mount(&sbi->fs, "", 1);
++	macfat_vol_root(sbi, sbi->path_buf, sizeof(sbi->path_buf));
++	fr = f_mount(&sbi->fs, sbi->path_buf, 1);
 +	if (fr != FR_OK) {
 +		pr_err("macfat: SCSI ID %d FAT mount failed (FR=%d)\n",
 +		       sbi->dev.scsi_id, fr);
-+		macfat_scsi_detach();
++		macfat_scsi_detach(sbi->pdrv);
 +		mutex_unlock(&macfat_mount_lock);
 +		kfree(sbi);
 +		return fr_to_errno(fr);
 +	}
-+	macfat_is_mounted = true;
 +	mutex_unlock(&macfat_mount_lock);
 +
 +	sb->s_fs_info = sbi;
@@ -24927,9 +25055,9 @@ index 000000000..fe3ab432c
 +
 +err_unmount:
 +	mutex_lock(&macfat_mount_lock);
-+	f_unmount("");
-+	macfat_scsi_detach();
-+	macfat_is_mounted = false;
++	macfat_vol_root(sbi, sbi->path_buf, sizeof(sbi->path_buf));
++	f_unmount(sbi->path_buf);
++	macfat_scsi_detach(sbi->pdrv);
 +	mutex_unlock(&macfat_mount_lock);
 +	sb->s_fs_info = NULL;
 +	kfree(sbi);
@@ -24972,12 +25100,15 @@ index 000000000..fe3ab432c
 +
 +	kill_anon_super(sb);
 +	if (sbi) {
++		char vol[4];
++
 +		mutex_lock(&macfat_mount_lock);
-+		f_unmount("");
-+		macfat_scsi_detach();
-+		macfat_is_mounted = false;
++		macfat_vol_root(sbi, vol, sizeof(vol));
++		f_unmount(vol);
++		macfat_scsi_detach(sbi->pdrv);
 +		mutex_unlock(&macfat_mount_lock);
-+		pr_info("macfat: unmounted SCSI ID %d\n", sbi->dev.scsi_id);
++		pr_info("macfat: unmounted SCSI ID %d (pdrv %u)\n",
++			sbi->dev.scsi_id, sbi->pdrv);
 +		kfree(sbi);
 +	}
 +}

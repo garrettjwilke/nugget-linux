@@ -17813,6 +17813,11 @@ static void bar_set(void)
 			if (p[0] == NPM_MENU) {
 				int l = min(p[1], (int)sizeof(bar_tbuf[0]) - 1);
 
+				/* empty title: application-menu extras (under About) */
+				if (l == 0) {
+					k++;
+					continue;
+				}
 				memcpy(bar_tbuf[nbar], p + 2, l);
 				bar_tbuf[nbar][l] = 0;
 				mtitles[nbar] = bar_tbuf[nbar];
@@ -17985,20 +17990,22 @@ static int app_key(int ch)
 {
 	struct appc *c = front_app();
 	const u8 *p, *e;
-	int key, t = 1;
+	int key, t = 1, app_extra = 0;
 
 	if (!c || ch < 1 || ch > 26 || ch == 8 || ch == 9 || ch == 10 || ch == 13)
 		return 0;
 	key = 'A' + ch - 1;
 	for (p = c->menus, e = p + c->menus_len; p && p < e; p = am_next(p)) {
 		if (p[0] == NPM_MENU) {
-			t++;
+			app_extra = (p[1] == 0);	/* empty title: under About */
+			if (!app_extra)
+				t++;
 			continue;
 		}
 		if (p[2] == key && (p[3] & NPM_ON)) {
 			if (c != bar_app)
 				bar_set();
-			title_flash(t);
+			title_flash(app_extra ? 1 : t);
 			app_choose(c, p[0] << 8 | p[1]);
 			return 1;
 		}
@@ -18018,12 +18025,47 @@ static void switch_menu(void)
 {
 	const char *name = bar_app ? bar_app->name : bar_bops ? bar_bops->app : "NugTerm";
 	char l[40];
+	int extras = 0;
 
 	strcpy(l, "About ");
 	strncat(l, name, sizeof(l) - 10);
 	strcat(l, "...");
 	add_mitem(l, A_APPSW, 0xfd, 1);
 	add_mitem("", A_NONE, 0, 0);		/* (a line under About) */
+	/* app's NUG_APP items (empty-title menu): under About, before Maximize */
+	if (bar_app && bar_app->menus) {
+		const u8 *p = bar_app->menus, *e = p + bar_app->menus_len;
+		int in = 0;
+
+		for (; p < e; p = am_next(p)) {
+			if (p[0] == NPM_MENU) {
+				in = (p[1] == 0);
+				continue;
+			}
+			if (!in)
+				continue;
+			{
+				char lab[32];
+				int n = min(p[4], (int)sizeof(lab) - 1);
+				int id = (p[0] << 8) | p[1];
+
+				memcpy(lab, p + 5, n);
+				lab[n] = 0;
+				if (!n)
+					add_mitem("", A_NONE, 0, 0);
+				else {
+					add_mitem(lab, A_APPSW, id, (p[3] & NPM_ON) != 0);
+					if (menu_n) {
+						mitems[menu_n - 1].key = p[2];
+						mitems[menu_n - 1].check = (p[3] & NPM_CHECK) != 0;
+					}
+				}
+				extras = 1;
+			}
+		}
+	}
+	if (extras)
+		add_mitem("", A_NONE, 0, 0);
 	{
 		struct win *w = app_menu_win();
 
@@ -18283,6 +18325,9 @@ static void app_switch(int i)
 					try_close(wins[k]);
 		return;
 	}
+	/* Maximize / Minimize / Quit use 0xfb..0xfe — handle them before the
+	 * NUG_APP catch-all (ids < NPM_STD), or Quit would be sent to the app
+	 * as a menu event and do nothing (Command-Q still worked via NPM_QUIT). */
 	if (i == 0xfd) {		/* About: the app's own box (the SDK's) */
 		if (bar_app) {
 			short f[1] = { NPM_ABOUT };
@@ -18304,6 +18349,8 @@ static void app_switch(int i)
 			app_choose(bar_app, NPM_QUIT);
 		else
 			term_quit_all();
+	} else if (i < NPM_STD && bar_app) {	/* NUG_APP item under About */
+		app_choose(bar_app, i);
 	}
 }
 

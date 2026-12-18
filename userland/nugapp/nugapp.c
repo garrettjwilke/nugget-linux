@@ -240,6 +240,7 @@ static struct nm_item {
 } nm_items[NM_ITEMS];
 static int nm_n, nm_dirty, nm_sent;
 static int help_menu = -1;		/* (nug_help's Help menu) */
+static int app_menu = -1;		/* (NUG_APP: empty title, under About) */
 static char about_name[32];		/* (the app's name: the desktop's, with About) */
 static void msg(int op, int win, const short *f, int nf, const void *data, int len);
 
@@ -298,6 +299,17 @@ void nug_item(int menu, const char *label, int id, char key)
 			if (!(nm_items[i].std && nm_items[i].menu == NUG_EDIT))
 				nm_items[j++] = nm_items[i];
 		nm_n = j;
+	}
+	/* application menu extras: empty title, the desktop puts them under About */
+	if (menu == NUG_APP) {
+		if (app_menu < 0) {
+			if (nm_menus == NM_MENUS)
+				return;
+			nm_title[nm_menus][0] = 0;
+			app_menu = nm_menus++;
+			nm_dirty = 1;
+		}
+		menu = app_menu;
 	}
 	nm_add(menu, label, id, key, id >= NPM_UNDO && id <= NPM_SELALL ? 0 : NPM_ON, 0);
 }

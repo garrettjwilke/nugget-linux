@@ -177,9 +177,10 @@ int nug_text_w(int font, const char *s, int n);
  * with Undo, Cut, Copy, Paste and Clear, gray till you turn them on.
  *
  * nug_item adds an item to a menu (NUG_FILE: above Close; NUG_EDIT:
- * below the standard ones), with an id of yours (1 to 0x7fef) that comes
- * back as NUG_MENU when it's chosen, and a Command-key (a letter: 'N' for
- * Command-N; 0 none), which then chooses it rather than coming as a key.
+ * below the standard ones; NUG_APP: under About in the application menu),
+ * with an id of yours (1 to 0x7fef) that comes back as NUG_MENU when it's
+ * chosen, and a Command-key (a letter: 'N' for Command-N; 0 none), which
+ * then chooses it rather than coming as a key.
  * A label "-" is a line between. The standard Edit items come as NUG_MENU
  * too, NUG_MUNDO and the rest, once nug_item_enable has turned them on.
  * To lay out Edit yourself, nug_item the standard ones into it with their
@@ -188,6 +189,7 @@ int nug_text_w(int font, const char *s, int n);
  */
 #define NUG_FILE	0
 #define NUG_EDIT	1
+#define NUG_APP		(-1)	/* nug_item: under About in the application menu */
 enum { NUG_MCLOSE = 0x7ff0, NUG_MQUIT, NUG_MUNDO, NUG_MCUT, NUG_MCOPY, NUG_MPASTE,
        NUG_MCLEAR, NUG_MSELALL, NUG_MHELP, NUG_MABOUT };	/* (the standard items' ids) */
 int nug_menu(const char *title);	/* a menu of yours, after Edit: its number */
