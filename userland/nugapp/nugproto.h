@@ -127,8 +127,8 @@ enum {
 			 * window not in front or not leased any more) */
 	NE_FULL,	/* on: 1, the screen is the app's (NP_FULL); 0, not
 			 * (refused, or given back) */
-	NE_BOUNDS,	/* x y w h: the window's content position and size on screen
-			 * (sent on open, move, resize, maximize, tile) */
+	NE_BOUNDS,	/* x y w h [zoomed]: the window's content position, size,
+			 * and maximized state (sent on open, move, resize, maximize, tile) */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */
@@ -146,5 +146,6 @@ enum {
 #define NPF_MOVES	32	/* NE_MOVE as the pointer moves, the button up,
 				 * while it's in front */
 #define NPF_NOPTR	64	/* leased, no pointer over it at all */
+#define NPF_MAXIMIZED	128	/* (with NPF_GROW) open maximized; x,y,w,h are restore bounds */
 
 #endif

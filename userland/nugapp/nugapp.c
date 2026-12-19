@@ -579,6 +579,7 @@ static int parse(struct nug_event *e)
 		e->y = field(in, 1);
 		e->x1 = field(in, 2);
 		e->y1 = field(in, 3);
+		e->clicks = len >= 14 ? field(in, 4) : 0;
 		if (e->win >= 1 && e->win <= NP_MAXWIN) {
 			wb[e->win].x = e->x;
 			wb[e->win].y = e->y;

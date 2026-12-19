@@ -17615,10 +17615,10 @@ static int aw_pic(struct win *w)
 static void aw_send_bounds(struct win *w)
 {
 	struct awin *a = w->data;
-	short f[4] = { w->x, w->y, w->w, w->h };
+	short f[5] = { w->x, w->y, w->w, w->h, w->zoomed ? 1 : 0 };
 
 	if (a->c)
-		app_send(a->c, NE_BOUNDS, a->id, f, 4, NULL, 0);
+		app_send(a->c, NE_BOUNDS, a->id, f, 5, NULL, 0);
 }
 
 static void aw_moved(struct win *w)
@@ -18854,8 +18854,28 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 		w->y = clamp_win_y(ry, w->h);
 	} else
 		center_new(w);
+	if ((fl & NPF_MAXIMIZED) && (w->flags & (WF_GROW | WF_OWNGROW))) {
+		w->zx = w->x;
+		w->zy = w->y;
+		w->zw = w->w;
+		w->zh = w->h;
+		w->x = 0;
+		w->y = MBH + TOP;
+		w->w = SW;
+		w->h = SH - w->y - grow_h(w) - 1;
+		w->zoomed = 1;
+		if (a->pic && aw_pic(w) < 0) {
+			free(a);
+			free(w);
+			return;
+		}
+	}
 	win_add(w);
 	aw_send_bounds(w);
+	if (w->zoomed) {
+		short sf[2] = { w->w, w->h };
+		app_send(c, NE_SIZE, id, sf, 2, NULL, 0);
+	}
 }
 
 static void aw_set_bounds(struct win *w, int rx, int ry, int rw, int rh)

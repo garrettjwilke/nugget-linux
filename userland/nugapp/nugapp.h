@@ -33,6 +33,9 @@
 #define NUG_NOPOINTER	64		/* (with NUG_DIRECT) while drawn on the
 					 * screen itself, no pointer over it (else
 					 * the SDK draws the pointer there) */
+#define NUG_MAXIMIZED	128		/* (with NUG_GROW) open maximized; the
+					 * requested x, y, w, h are kept as the
+					 * restore bounds when unmaximized */
 
 /* fills (NUG_DIM: every other pixel made white -- something disabled) */
 enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT, NUG_DIM };
@@ -64,7 +67,8 @@ enum {
 	NUG_MOVE,	/* (NUG_MOVES) the pointer moved, the button up: x, y */
 	NUG_MENU,	/* an item of your menus chosen: x its id (win: your window
 			 * in front) */
-	NUG_BOUNDS,	/* window content geometry changed: x, y = pos, x1 = w, y1 = h */
+	NUG_BOUNDS,	/* window content geometry changed: x, y = pos, x1 = w, y1 = h,
+			 * clicks = maximized (0/1) */
 };
 
 #define NUG_POS_AUTO	(-32768)
