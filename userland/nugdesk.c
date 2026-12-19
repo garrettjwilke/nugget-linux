@@ -1902,7 +1902,7 @@ static int app_icon(const char *name)
 #define MAXWIN		10
 
 enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16, WF_KEYS = 32,
-       WF_LIVEALL = 64, WF_OWNGROW = 128, WF_ASKCLOSE = 256 };
+       WF_LIVEALL = 64, WF_OWNGROW = 128, WF_ASKCLOSE = 256, WF_MAX_NOTITLE = 512 };
 /* ASKCLOSE: an app's window that its close box (or Option-W) only asks to
  * close (NE_CLOSED, 1): the app closes it, or not (NugEdit's "Save changes?") */
 /* LIVEALL: its live tile's all its own (no label); OWNGROW: it can be
@@ -1955,10 +1955,18 @@ static struct rect w_content(struct win *w) { return R(w->x, w->y, w->x + w->w, 
 
 static int grow_h(struct win *w) { return (w->flags & WF_GROW) ? CYGROW + 1 : 0; }
 
+/* maximized without a titlebar/frame (opt-in per window via NUG_MAX_NO_TITLE) */
+static int w_notitle(struct win *w)
+{
+	return (w->flags & WF_MAX_NOTITLE) && w->zoomed && !w->side;
+}
+
 /* all of it: the border, the caption, the grow strip */
 static struct rect w_outer(struct win *w)
 {
 	if (w->flags & WF_PLAIN)		/* (no frame: the Wait box) */
+		return R(w->x, w->y, w->x + w->w, w->y + w->h);
+	if (w_notitle(w))
 		return R(w->x, w->y, w->x + w->w, w->y + w->h);
 	return R(w->x - 1, w->y - TOP, w->x + w->w + 1, w->y + w->h + grow_h(w) + 1);
 }
@@ -2853,7 +2861,7 @@ static void draw_win_part(struct win *w, struct rect r)
 	struct rect c = r_and(r, w_content(w));
 
 	clip = r;
-	if (!(w->flags & WF_PLAIN))
+	if (!(w->flags & WF_PLAIN) && !w_notitle(w))
 		draw_frame(w);
 	if (!r_empty(c)) {
 		clip = c;
@@ -3044,7 +3052,7 @@ static void repaint_draw(struct rect r)
 /* the title bar (an activation changes it) */
 static struct rect w_title(struct win *w)
 {
-	if (w->flags & WF_PLAIN)
+	if ((w->flags & WF_PLAIN) || w_notitle(w))
 		return R(0, 0, 0, 0);
 	return R(w->x - 1, w->y - TOP, w->x + w->w + 1, w->y);
 }
@@ -18210,10 +18218,15 @@ static void maximize(struct win *w)
 	} else {
 		w->zx = w->x, w->zy = w->y, w->zw = w->w, w->zh = w->h;
 		w->x = 0;
-		w->y = MBH + TOP;
 		w->w = SW;
-		w->h = SH - w->y - grow_h(w) - 1;
 		w->zoomed = 1;
+		if (w_notitle(w)) {
+			w->y = MBH;
+			w->h = SH - MBH;
+		} else {
+			w->y = MBH + TOP;
+			w->h = SH - w->y - grow_h(w) - 1;
+		}
 	}
 	if (w->ops->resized)
 		w->ops->resized(w);
@@ -18837,7 +18850,8 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 	if (app_icon(c->name) >= 0)	/* (its own, minimized) */
 		w->icon = app_icon(c->name);
 	w->flags = WF_KEYS | (fl & NPF_GROW ? (fl & NPF_OWN_GROW ? WF_OWNGROW : WF_GROW) : 0) |
-		   (fl & NPF_ASK_CLOSE ? WF_ASKCLOSE : 0);
+		   (fl & NPF_ASK_CLOSE ? WF_ASKCLOSE : 0) |
+		   (fl & NPF_MAX_NOTITLE ? WF_MAX_NOTITLE : 0);
 	w->minw = 60;
 	w->minh = 30;
 	a->direct = (fl & NPF_DIRECT) && (fl & NPF_REDRAWS);
@@ -18860,10 +18874,15 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 		w->zw = w->w;
 		w->zh = w->h;
 		w->x = 0;
-		w->y = MBH + TOP;
 		w->w = SW;
-		w->h = SH - w->y - grow_h(w) - 1;
 		w->zoomed = 1;
+		if (w_notitle(w)) {
+			w->y = MBH;
+			w->h = SH - MBH;
+		} else {
+			w->y = MBH + TOP;
+			w->h = SH - w->y - grow_h(w) - 1;
+		}
 		if (a->pic && aw_pic(w) < 0) {
 			free(a);
 			free(w);
@@ -21158,7 +21177,7 @@ static void mouse_down(void)
 #endif
 		if (w->flags & WF_PLAIN)
 			return;
-		if ((w->flags & WF_OWNGROW) &&
+		if (!w_notitle(w) && (w->flags & WF_OWNGROW) &&
 		    r_in(R(w->x + w->w - CXGROW, w->y + w->h - CYGROW, w->x + w->w, w->y + w->h), mx, my)) {
 			sizing = w;		/* (its own box: as the grow box) */
 			drag_x = o.x0;
@@ -21181,7 +21200,7 @@ static void mouse_down(void)
 			invert_closebox(w);
 			return;
 		}
-		if ((w->flags & WF_GROW) && r_in(grow_box(w), mx, my)) {
+		if (!w_notitle(w) && (w->flags & WF_GROW) && r_in(grow_box(w), mx, my)) {
 			sizing = w;
 			drag_x = o.x0;
 			drag_y = o.y0;

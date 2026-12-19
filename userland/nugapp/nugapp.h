@@ -36,6 +36,9 @@
 #define NUG_MAXIMIZED	128		/* (with NUG_GROW) open maximized; the
 					 * requested x, y, w, h are kept as the
 					 * restore bounds when unmaximized */
+#define NUG_MAX_NO_TITLE 256		/* (with NUG_GROW) when maximized, fill
+					 * the screen below the menu bar with no
+					 * titlebar (locked until Restore Size) */
 
 /* fills (NUG_DIM: every other pixel made white -- something disabled) */
 enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT, NUG_DIM };
