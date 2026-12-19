@@ -72,7 +72,7 @@ WS="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # Built-in nugdesk applets as lightweight stubs so they appear in /apps,
 # can be moved into folders, renamed, or hidden in App Manager
-for b in Eyes NugEdit NugMon NugTerm; do
+for b in NugEdit NugMon NugTerm; do
 	printf 'NUGBUILTIN:%s\n' "$b" > "$MNT/$b"
 done
 

@@ -15,7 +15,7 @@
  *   - the desktop's icons down the right (Nugget, the RAM disk, the
  *     Trash) and folder windows of icons, with a scroll bar
  *   - alerts, and the Lisa's Wait box
- *   - apps: Terminal (the shell on a pty), NugMon, Eyes, About
+ *   - apps: Terminal (the shell on a pty), NugMon, About
  *
  * The system font is the Plus ROM's Chicago, read from the ROM (the Lisa
  * has none: the kernel's 6x11 there); the terminal's and NugMon's is
@@ -2421,7 +2421,6 @@ static int under_bx, under_bw;	/* its bytes: from, how many */
 /* the apps (built in), as the Apps menu lists them, in order */
 static void new_terminal(void);
 static void nugmon(void);
-static void eyes(void);
 static void about(void);
 #if defined(MACPLUS) && !defined(NO_FLOPPIES)
 static void nuginstall(void);
@@ -2440,7 +2439,6 @@ static const struct app {
 } apps[] = {
 #ifdef EDITOR
 #endif
-	{ "Eyes", eyes },
 #ifdef FLOPPIES
 	{ "FloppySaver", floppysaver },
 #endif
@@ -2535,7 +2533,7 @@ static int drive_hd;		/* drive 1 a hard disk (below) */
 enum { C_ACC, C_GAMES, C_NET, C_SYS, C_UTIL, NCAT };
 static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet", "System", "Utilities" };
 static const struct { const char *name; u8 cat; } app_cats[] = {
-	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
+	{ "Calculator", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
 	{ "FrogSurf", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
@@ -2644,7 +2642,7 @@ static void build_menu_desk(int which)
 			}
 #elif defined(NO_HFS)
 		/* Apps menu driven by /apps/.apps.idx when /apps is mounted
-		 * (including NUGBUILTIN: stubs for Eyes, NugEdit, NugMon, NugTerm);
+		 * (including NUGBUILTIN: stubs for NugEdit, NugMon, NugTerm);
 		 * fall back to built-in apps[] if /apps isn't mounted. */
 		struct appent l[NAPPS + NSDK + NSDK_DIRS], t;
 		int j, m = 0, has[NSDK_DIRS];
@@ -3508,7 +3506,7 @@ static void win_redraw_r(struct win *w, struct rect r)
 }
 
 /*
- * A live window's (or tile's) picture, as it changes (NugMon's, Eyes'):
+ * A live window's (or tile's) picture, as it changes (NugMon's):
  * drawn straight over what's there, only the parts that change, when
  * nothing's in front of it (live_update tells its drawing so); else
  * through repaint. Each change was the desktop under it, the window's
@@ -5419,179 +5417,7 @@ static void nugmon(void)
 	win_add(w);
 }
 
-/* ---- Eyes: two eyes that follow the pointer ---- */
-
-#define EYES_MS	150		/* (the windows that tick: looked at so often) */
-#define EYES_GAP 33		/* (Eyes: the pupils moved at most each other blank,
-				 * by the blanks' count -- as the games time things:
-				 * the clock's 40 ms steps, and 150 ms, were jerky) */
-static int eyes_pend;		/* (the pointer moved, the pupils not yet: look soon) */
-#define EGAP	4
-#define MAXEH	40
-
-struct eyepair {
-	int ew, eh, ring, pr;		/* an eye's size, its outline, the pupil */
-	int x0, y0, gap;		/* the first eye from the corner, the gap */
-	int px[2], py[2];		/* the pupils, from the eyes' centers */
-	u16 white[MAXEH * 2];		/* an eye without its pupil */
-};
-
-struct eyes {
-	struct eyepair big, small;
-	int lmx, lmy;
-	long long at;
-};
-
-static void eye_dot(u16 *b, int x, int y)
-{
-	b[y * 2 + (x >> 4)] |= 0x8000 >> (x & 15);
-}
-
-static int inside(long x2, long y2, long a2, long b2)
-{
-	return x2 * x2 * b2 * b2 + y2 * y2 * a2 * a2 <= a2 * a2 * b2 * b2;
-}
-
-static void make_eye(struct eyepair *e)
-{
-	int x, y;
-
-	memset(e->white, 0, sizeof(e->white));
-	for (y = 0; y < e->eh; y++)
-		for (x = 0; x < e->ew; x++) {
-			int x2 = 2 * x + 1 - e->ew, y2 = 2 * y + 1 - e->eh;
-
-			if (inside(x2, y2, e->ew, e->eh) &&
-			    !inside(x2, y2, e->ew - 2 * e->ring, e->eh - 2 * e->ring))
-				eye_dot(e->white, x, y);
-		}
-	e->px[0] = e->px[1] = 99;
-}
-
-/* where eye i's pupil goes, the pair at sx, sy: toward the pointer */
-static void aim(struct eyepair *e, int sx, int sy, int i, int *ox, int *oy)
-{
-	int cx = sx + e->x0 + i * (e->ew + e->gap) + e->ew / 2, cy = sy + e->y0 + e->eh / 2;
-	long dx = mx - cx, dy = my - cy;
-	long ra = e->ew / 2 - e->ring - e->pr - 1, rb = e->eh / 2 - e->ring - e->pr - 1;
-	long k = dx * dx * rb * rb + dy * dy * ra * ra;
-
-	if (k <= ra * ra * rb * rb) {
-		*ox = dx;
-		*oy = dy;
-	} else {
-		k = isqrt(k);
-		*ox = dx * ra * rb / k;
-		*oy = dy * ra * rb / k;
-	}
-}
-
-static void draw_eyes(struct eyepair *e, int sx, int sy)
-{
-	u16 bits[MAXEH * 2];
-	int i, x, y;
-
-	for (i = 0; i < 2; i++) {
-		int cx = e->ew / 2 + e->px[i], cy = e->eh / 2 + e->py[i];
-
-		memcpy(bits, e->white, sizeof(bits));
-		for (y = -e->pr; y <= e->pr; y++)
-			for (x = -e->pr; x <= e->pr; x++)
-				if (x * x + y * y <= e->pr * e->pr + 1 && cx + x >= 0 && cx + x < 32 &&
-				    cy + y >= 0 && cy + y < e->eh)
-					eye_dot(bits, cx + x, cy + y);
-		/* (its rows two words, whatever its width) */
-		blit_s(sx + e->x0 + i * (e->ew + e->gap), sy + e->y0, e->ew, e->eh, bits, 2, P_COPY);
-	}
-}
-
-/* the pupils aimed again: did they move? */
-static int eyes_aim(struct eyepair *e, int sx, int sy)
-{
-	int i, nx, ny, moved = 0;
-
-	for (i = 0; i < 2; i++) {
-		aim(e, sx, sy, i, &nx, &ny);
-		if (nx != e->px[i] || ny != e->py[i]) {
-			e->px[i] = nx;
-			e->py[i] = ny;
-			moved = 1;
-		}
-	}
-	return moved;
-}
-
-static void eyes_draw(struct win *w, struct rect r)
-{
-	struct eyes *e = w->data;
-
-	if (!live_update)
-		fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	eyes_aim(&e->big, w->x, w->y);
-	draw_eyes(&e->big, w->x, w->y);
-}
-
-static void eyes_tile(struct win *w, int x, int y)
-{
-	struct eyes *e = w->data;
-
-	if (!live_update)
-		fill(x + 1, y + 1, x + 50, y + 34, WHITE);
-	eyes_aim(&e->small, x, y);
-	draw_eyes(&e->small, x, y);
-}
-
-static void eyes_tick(struct win *w)
-{
-	struct eyes *e = w->data;
-	struct rect t;
-
-	long long now;
-
-	if (mx == e->lmx && my == e->lmy)
-		return;
-	now = blank_ms();
-	if (now - e->at < EYES_GAP && now >= e->at) {
-		eyes_pend = 1;		/* (the main loop's wait: short, till then) */
-		return;
-	}
-	e->lmx = mx;
-	e->lmy = my;
-	e->at = now;
-	if (w->tile) {
-		t = tile_rect(w->tile - 1);
-		if (eyes_aim(&e->small, t.x0, t.y0))
-			live_redraw(w);
-	} else if (eyes_aim(&e->big, w->x, w->y))
-		live_redraw(w);
-}
-
-static const struct win_ops eyes_ops = { eyes_draw, NULL, plain_close, NULL, eyes_tick,
-					 NULL, NULL, eyes_tile,
-	.app = "Eyes" };
-
-static void eyes(void)
-{
-	struct win *w = new_win(2 * 30 + 3 * EGAP, 40 + 2 * EGAP, "Eyes", &eyes_ops);
-	struct eyes *e = calloc(1, sizeof(*e));
-	static const struct eyepair big = { 30, 40, 2, 5, EGAP, EGAP, EGAP };
-	static const struct eyepair small = { 15, 22, 1, 2, 10, 5, 2 };
-
-	if (!w || !e) {
-		free(w);
-		free(e);
-		return;
-	}
-	e->big = big;
-	e->small = small;
-	make_eye(&e->big);
-	make_eye(&e->small);
-	e->lmx = -1;
-	w->data = e;
-	w->flags = WF_LIVE;
-	place(w);
-	win_add(w);
-}
+#define TICK_MS	150		/* (the windows that tick: looked at so often) */
 
 /* ---- folders: a directory's files, as icons ---- */
 
@@ -6158,8 +5984,6 @@ static const struct app *builtin(const char *name)
 			return &apps[i];
 	if (!strcasecmp(name, "nugmon"))
 		return builtin("NugMon");
-	if (!strcasecmp(name, "xeyes"))
-		return builtin("Eyes");
 #if defined(MACPLUS) && !defined(NO_FLOPPIES)
 	if (!strcasecmp(name, "nuginstall"))
 		return builtin("NuggetInstall");
@@ -19916,6 +19740,16 @@ static void capture_msg(struct appc *c, struct win *w, int on, int x, int y)
 static void app_read_(struct appc *c);
 
 /*
+ * An app's batch of drawing, wholly in a few rows (a field typed in, a
+ * display, a line): drawn in the band (repaint's) and put on the screen
+ * in one go, not command by command -- a fill and then its text showed
+ * the fill alone, a flash at each key. Its rows on the screen, or an
+ * empty rect: drawn as it comes (a scroll, a window opened, anything but
+ * fills, frames, text and bitmaps of windows drawn on the screen).
+ */
+static struct rect batch_rows(struct appc *c, int p)
+{
+	struct rect bb = R(0, 0, 0, 0), none = R(0, 0, 0, 0);
 	int k = 0;
 
 	while (c->n - p >= 4) {
@@ -22878,18 +22712,11 @@ int main(int argc, char **argv)
 			if (wins[i]->ops->tick && (wins[i]->ops != &aw_ops || aw_due(wins[i])) &&
 			    (wins[i]->ops != &term_ops || term_due(wins[i]))) {
 				tv.tv_sec = 0;
-				tv.tv_usec = EYES_MS * 1000;
+				tv.tv_usec = TICK_MS * 1000;
 			}
 		if (sw_end) {			/* (a test script's sweep: its steps) */
 			tv.tv_sec = 0;
 			tv.tv_usec = 16000;
-		}
-		if (eyes_pend) {		/* (the pupils' last move, still to draw) */
-			eyes_pend = 0;
-			if (tv.tv_sec || tv.tv_usec > EYES_GAP * 1000) {
-				tv.tv_sec = 0;
-				tv.tv_usec = EYES_GAP * 1000;
-			}
 		}
 #ifdef FINDER
 		if (ren.pend) {			/* (a rename to start soon) */

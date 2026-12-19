@@ -146,7 +146,7 @@ build_nugdesk() {
   rm -rf $1/apps && mkdir -p $1/apps
   for a in $2; do ln -sf /bin/nugdesk "$1/apps/$a"; done
 }
-if [ -z "$NET" ]; then build_nugdesk $R "Eyes NugMon NuggetInstall NugTerm" -DSINGLE; fi
+if [ -z "$NET" ]; then build_nugdesk $R "NugMon NuggetInstall NugTerm" -DSINGLE; fi
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
   for t in $U/tools/*.c; do
@@ -184,12 +184,14 @@ RC
 fi
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
-# Pin Home to SCSI ID 1 and Apps to SCSI ID 2 so NugWiki corpus on scsi3
-# is not grabbed by auto-probe. NugWiki's make hda appends the scsi3 mount.
+# Pin Home to SCSI ID 1, Apps to SCSI ID 2 and the NugWiki corpus to SCSI ID 3
+# so they are not grabbed by auto-probe. The corpus mount is read-only.
 if [ -n "$NET" ]; then
   echo "mount -t macfat scsi1 /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
   if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
     echo "mount -t macfat scsi2 /apps 2>/dev/null && echo 'Apps SCSI disk mounted on /apps.'" >> $R/etc/rc
+    echo "mkdir -p /root/nugwiki" >> $R/etc/rc
+    echo "mount -t macfat -o ro scsi3 /root/nugwiki 2>/dev/null" >> $R/etc/rc
   fi
 fi
 cat > $R/etc/profile <<'PRO'
@@ -218,13 +220,13 @@ if [ -n "$NET" ]; then
   echo desktop > $D/etc/disk2
   echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
   if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
-    build_nugdesk $D "Eyes NugEdit NugMon NugTerm" -DNO_HFS
+    build_nugdesk $D "NugEdit NugMon NugTerm" -DNO_HFS
     if [ -d /floppy/build/wallpapers ]; then
       mkdir -p $D/wallpapers
       cp -f /floppy/build/wallpapers/* $D/wallpapers/ 2>/dev/null || true
     fi
   else
-    build_nugdesk $D "Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
+    build_nugdesk $D "FloppySaver NugEdit NugMon NuggetInstall NugTerm"
   fi
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

@@ -68,7 +68,7 @@ the screen. It has:
   a View menu, a Trash that keeps what's put in it until it's emptied, and
   a RAM disk
 - each app's own menu bar while it's in front, and an Apps menu
-- built in: NugTerm (a terminal), Eyes, NugMon (a system monitor), Floppy Saver,
+- built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - the Plus ROM's own Chicago font and cursors
 - wallpaper: a desktop pattern, or a picture from the hard disk's Wallpapers
