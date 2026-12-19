@@ -184,9 +184,14 @@ RC
 fi
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
-# Pin Home to SCSI ID 1 so a second FAT disk (NugWiki corpus on scsi2) is not
-# grabbed by auto-probe. NugWiki's make hda appends the scsi2 mount.
-[ -n "$NET" ] && echo "mount -t macfat scsi1 /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
+# Pin Home to SCSI ID 1 and Apps to SCSI ID 2 so NugWiki corpus on scsi3
+# is not grabbed by auto-probe. NugWiki's make hda appends the scsi3 mount.
+if [ -n "$NET" ]; then
+  echo "mount -t macfat scsi1 /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
+  if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
+    echo "mount -t macfat scsi2 /apps 2>/dev/null && echo 'Apps SCSI disk mounted on /apps.'" >> $R/etc/rc
+  fi
+fi
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
@@ -200,7 +205,9 @@ echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # disk of its own) plus Nano-X (desktop/build-desktop.sh), as rootfs-desktop.
 # /etc/disk2 says which kind booted.
 if [ -n "$NET" ]; then
-  /hfs/build-hfs.sh $R		# Mac (HFS) disks: hmount, hls, hcopy ...
+  if [ -z "$RADIUS" ] && [ -z "$HDROOT" ]; then
+    /hfs/build-hfs.sh $R		# Mac (HFS) disks: hmount, hls, hcopy ...
+  fi
   echo net > $R/etc/disk2
   D=$W/rootfs-desktop${RADIUS:+-radius}
   rm -rf $D && cp -a $R $D
@@ -211,7 +218,11 @@ if [ -n "$NET" ]; then
   echo desktop > $D/etc/disk2
   echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
   if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
-    build_nugdesk $D "Eyes NugEdit NugMon NugTerm" -DNO_FLOPPIES
+    build_nugdesk $D "Eyes NugEdit NugMon NugTerm" -DNO_HFS
+    if [ -d /floppy/build/wallpapers ]; then
+      mkdir -p $D/wallpapers
+      cp -f /floppy/build/wallpapers/* $D/wallpapers/ 2>/dev/null || true
+    fi
   else
     build_nugdesk $D "Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
   fi

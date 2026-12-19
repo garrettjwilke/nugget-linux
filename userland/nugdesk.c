@@ -92,7 +92,11 @@ typedef unsigned short GR_BITMAP;
 
 #ifdef MACPLUS
 #ifndef SINGLE
+#ifndef NO_HFS
 #define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
+#else
+#define NO_FLOPPIES 1
+#endif
 #define EDITOR	1		/* NugEdit (the set's) */
 #endif
 #include "asm/macplus_cursor.h"	/* (the kernel's: the pointer it draws) */
@@ -122,7 +126,7 @@ typedef unsigned short GR_BITMAP;
 #define APPMENUS 1
 #define SND_PANEL	1	/* (sound: the networking kernels' /dev/sound) */
 #endif
-#if defined(PROFILE) || (defined(MACPLUS) && !defined(SINGLE))
+#if defined(PROFILE) || (defined(MACPLUS) && !defined(SINGLE) && !defined(NO_HFS))
 #define APPDISK	1		/* apps on a disk, in its Applications and Games
 				 * folders (the Lisa's ProFile, a Plus floppy):
 				 * the Apps menu's, each run from a copy on the
@@ -2119,6 +2123,9 @@ static void tray_check(void);
 #else
 #define LABEL_IN	6
 #endif
+#ifdef NO_HFS
+#define APPS_VOL 3
+#endif
 #define TRASH	4
 #define HOME_VOL 5
 #define SHORT0	6
@@ -2153,7 +2160,11 @@ static const struct { const char *name, *path; u8 icon, state; } dicon0[SHORT0] 
 	{ "Nugget", "/", I_HD, VS_UNIX },
 	{ "RAM Disk", "/tmp", I_RAM, VS_UNIX },
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
+#ifdef NO_HFS
+	{ "Apps", "/apps", I_HD, VS_EMPTY },
+#else
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
+#endif
 	{ "Trash", NULL, I_TRASH, VS_UNIX },
 	{ "Home", "/root", I_HD, VS_EMPTY },
 };
@@ -2168,14 +2179,28 @@ static int home_mounted(void)
 	       sr.st_dev != sh.st_dev && access("/root", W_OK) == 0;
 }
 
+#ifdef NO_HFS
+static int apps_mounted(void)
+{
+	struct stat sr, sa;
+
+	return stat("/", &sr) == 0 && stat("/apps", &sa) == 0 &&
+	       sr.st_dev != sa.st_dev && access("/apps", R_OK) == 0;
+}
+#endif
+
 /* When Home (/root) is mounted, hide Nugget (/), RAM Disk (/tmp), and
  * Nugget HD on the desktop (they remain accessible via the Finder Places
- * sidebar, and Nugget HD stays mounted under the hood for Apps/Games/Prefs). */
+ * sidebar). Under NO_HFS, slot 3 is Apps (/apps) and stays visible on desktop. */
 static int desk_hidden(int i)
 {
 	if (dicons[HOME_VOL].state != VS_UNIX)
 		return 0;
+#ifdef NO_HFS
+	return i == 0 || i == 1 || i == 2;
+#else
 	return i == 0 || i == 1 || (i == 3 && dicons[3].icon == I_HD);
+#endif
 }
 
 #ifdef FINDER
@@ -2305,6 +2330,9 @@ enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJEC
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
 static void sdk_run(int i);
+#ifdef NO_HFS
+static void sdk_wait_done(void);
+#endif
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
 static const char *app_arg;		/* (app_launch: an argument for it, once) */
@@ -2332,8 +2360,17 @@ static char pf_from[NPF];	/* (the disk each is on: the Plus's, Apps and Games
 static int npf;
 static const char *const pf_dirs[2] = { "Applications", "Games" };
 #endif
+#ifdef NO_HFS
+#define NSDK		40
+#define NSDK_DIRS	12
+static char sdk_names[NSDK][32];
+static signed char sdk_cat[NSDK];	/* -1: top-level /apps; >=0: index in sdk_dirs */
+static char sdk_dirs[NSDK_DIRS][32];
+static int nsdk, nsdk_dirs;
+#else
 static char sdk_names[8][32];
 static int nsdk;
+#endif
 
 struct mitem {
 	char label[32];
@@ -2582,6 +2619,7 @@ static void build_menu_desk(int which)
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
 	} else if (which == 1) {
+#ifdef APPDISK
 		/* the apps, by name: those of a kind in a menu of their own
 		 * (APPDISK: app_list, app_cats), the rest here */
 		struct appent l[NAPPS + 8 + NPF_OR_0], t;
@@ -2598,6 +2636,46 @@ static void build_menu_desk(int which)
 				l[m].name = cat_names[i], l[m].action = A_SUB, l[m].arg = i, l[m].cat = -1;
 				m++;
 			}
+#elif defined(NO_HFS)
+		/* Dynamic /apps menu: built-ins + top-level /apps files + any
+		 * non-empty subdirectories inside /apps as submenus. */
+		struct appent l[NAPPS + NSDK + NSDK_DIRS], t;
+		int j, m = 0, has[NSDK_DIRS];
+
+		memset(has, 0, sizeof(has));
+		for (i = 0; i < NAPPS && m < (int)(sizeof(l) / sizeof(l[0])); i++) {
+			l[m].name = apps[i].name, l[m].action = A_APP, l[m].arg = i, l[m].cat = -1;
+			m++;
+		}
+		sdk_scan();
+		for (i = 0; i < nsdk && m < (int)(sizeof(l) / sizeof(l[0])); i++) {
+			if (sdk_cat[i] < 0) {
+				l[m].name = sdk_names[i], l[m].action = A_SDK, l[m].arg = i, l[m].cat = -1;
+				m++;
+			} else if (sdk_cat[i] < NSDK_DIRS)
+				has[(int)sdk_cat[i]] = 1;
+		}
+		for (i = 0; i < nsdk_dirs && m < (int)(sizeof(l) / sizeof(l[0])); i++)
+			if (has[i]) {
+				l[m].name = sdk_dirs[i], l[m].action = A_SUB, l[m].arg = i, l[m].cat = -1;
+				m++;
+			}
+#else
+		struct appent l[NAPPS + 8 + NPF_OR_0], t;
+		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0]))), j, m = 0, has[NCAT];
+
+		memset(has, 0, sizeof(has));
+		for (i = 0; i < n; i++)
+			if (l[i].cat < 0)
+				l[m++] = l[i];
+			else
+				has[l[i].cat] = 1;
+		for (i = 0; i < NCAT; i++)
+			if (has[i]) {
+				l[m].name = cat_names[i], l[m].action = A_SUB, l[m].arg = i, l[m].cat = -1;
+				m++;
+			}
+#endif
 		for (i = 1; i < m; i++)
 			for (j = i; j > 0 && strcasecmp(l[j - 1].name, l[j].name) > 0; j--)
 				t = l[j], l[j] = l[j - 1], l[j - 1] = t;
@@ -5552,7 +5630,15 @@ struct folder {
 };
 static short next_place[4];		/* (folder_open's next: where it was; [2] 0 none) */
 
-static int is_mac(int vol) { return vol == 2 || vol == 3; }
+static int is_mac(int vol)
+{
+#ifdef NO_HFS
+	(void)vol;
+	return 0;
+#else
+	return vol == 2 || vol == 3;
+#endif
+}
 
 static int is_text(const char *path, const struct stat *st)
 {
@@ -5679,7 +5765,7 @@ static void folder_load(struct folder *f)
 	char full[170];
 	int bindir = !strcmp(f->path, "/bin") || !strcmp(f->path, "/sbin") ||
 		     !strcmp(f->path, "/usr/bin") || !strcmp(f->path, "/usr/sbin") ||
-		     !strcmp(f->path, "/apps");
+		     !strcmp(f->path, "/apps") || !strncmp(f->path, "/apps/", 6);
 
 	f->n = 0;
 #ifdef FINDER
@@ -5701,7 +5787,7 @@ static void folder_load(struct folder *f)
 			continue;
 		if (de->d_type == DT_DIR)
 			kind = K_FOLDER;
-		else if (de->d_type == DT_LNK && bindir)
+		else if ((de->d_type == DT_LNK || de->d_type == DT_REG) && bindir)
 			kind = K_APP;
 		else {
 			child(full, f->path, de->d_name);
@@ -5741,12 +5827,20 @@ static int side_places(int vols[5], const char *names[5])
 	int n = 0;
 
 	vols[n] = HOME_VOL; names[n++] = "Home";
+#ifdef NO_HFS
+	if (dicons[APPS_VOL].state == VS_UNIX) {
+		vols[n] = APPS_VOL;
+		names[n++] = "Apps";
+	}
+#endif
 	vols[n] = 0; names[n++] = "/";
 	vols[n] = 1; names[n++] = "RAM Disk";
+#ifndef NO_HFS
 	if (dicons[3].state == VS_HFS) {
 		vols[n] = 3;
 		names[n++] = dicons[3].name;
 	}
+#endif
 	vols[n] = TRASH; names[n++] = "Trash";
 	return n;
 }
@@ -8041,13 +8135,17 @@ static void mac_open_file(struct folder *f, struct item *it)
 	hfs_ask(viewed, 0, "c", loc, "/tmp/.view");
 }
 #else
-static int ok(const char *a) { return 0; }
+static int ok(const char *a) { (void)a; return 0; }
+static char *field(const char *s, int n, char *out, int lim)
+{ (void)s; (void)n; if (lim > 0) out[0] = 0; return out; }
+static void hfs_ask(void (*k)(const char *, int), int ctx, const char *c, const char *a, const char *b)
+{ (void)k; (void)ctx; (void)c; (void)a; (void)b; }
 static void hold_drives(void) { }
 static void release_drives(void) { }
 static int mac_ready(void) { return 0; }
 static void hfsd_stop(void) { }
-static void mac_list(struct folder *f) { }
-static void mac_open_file(struct folder *f, struct item *it) { }
+static void mac_list(struct folder *f) { (void)f; }
+static void mac_open_file(struct folder *f, struct item *it) { (void)f; (void)it; }
 #endif
 
 /* ---- jobs: a command run, and what's done when it ends ---- */
@@ -8697,6 +8795,7 @@ static void trash_look(void)
 	if (d)
 		closedir(d);
 	trash_icon();
+#ifdef MACDISK
 	for (v = 0; v < TRASH_VOLS; v++) {
 		trash_mac[v] = 0;
 		if (dicons[2 + v].state == VS_HFS) {
@@ -8706,13 +8805,19 @@ static void trash_look(void)
 			hfs_ask(trash_listed, v, "l", loc, NULL);
 		}
 	}
+#else
+	(void)v;
+	(void)loc;
+#endif
 	trash_icon();
 }
 
+#ifdef MACDISK
 /* (each drive's Trash listed: its items that drive's -- hfsd answers in
  * order, a listing's lines before the next's) */
 static void trash_listed0(const char *a, int serial) { listed_vol = 2; listed(a, serial); }
 static void trash_listed1(const char *a, int serial) { listed_vol = 3; listed(a, serial); }
+#endif
 
 /* the Trash's window: every disk's */
 /*
@@ -8788,6 +8893,7 @@ static void trash_load(struct folder *f)
 	if (d)
 		closedir(d);
 	sort_items(f);
+#ifdef MACDISK
 	for (v = 0; v < TRASH_VOLS; v++)
 		if (dicons[2 + v].state == VS_HFS) {
 			loc[1] = '0' + v;
@@ -8795,8 +8901,13 @@ static void trash_load(struct folder *f)
 			f->loading = 1;
 			hfs_ask(v ? trash_listed1 : trash_listed0, f->serial, "l", loc, NULL);
 		}
+#else
+	(void)v;
+	(void)loc;
+#endif
 }
 
+#ifdef MACDISK
 static void trashed(const char *a, int vol)
 {
 	if (!ok(a)) {
@@ -8810,16 +8921,31 @@ static void trashed(const char *a, int vol)
 	after_change(vol, vol);
 	trash_look();
 }
+#endif
+
+static void trashed_unix(int ok_, int vol)
+{
+	if (!ok_)
+		alert("It couldn't be put in the Trash.", "OK", NULL, NULL);
+	after_change(vol, vol);
+	trash_look();
+}
+
+static int rm_tree(const char *path, int depth);
 
 /* dp's file to its disk's Trash (one of the same name there before it: out) */
 static void to_trash(void)
 {
-	char to[180], lf[190], lt[190];
+	char to[180];
+#ifdef MACDISK
+	char lf[190], lt[190];
+#endif
 
 	if (!writable(dp.fvol)) {
 		alert("That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
 		return;
 	}
+#ifdef APPDISK
 	{				/* (the ProFile's folders the desktop needs) */
 		char *c = strchr(dp.from, ':');
 
@@ -8830,6 +8956,7 @@ static void to_trash(void)
 			return;
 		}
 	}
+#endif
 	trash_dir(dp.fvol, to);
 	if (dp.fvol == 1) {
 		struct stat st;
@@ -8845,9 +8972,14 @@ static void to_trash(void)
 			cat(nn, sizeof(nn), dp.name, " ", k, (char *)0);
 			child(to, "/tmp/.Trash", nn);
 		}
-		trashed(rename(dp.from, to) == 0 ? "r\tok" : "r\terr\tit couldn't be moved", 1);
+		trashed_unix(rename(dp.from, to) == 0, 1);
 		return;
 	}
+	if (!is_mac(dp.fvol)) {
+		trashed_unix(rm_tree(dp.from, 0) == 0, dp.fvol);
+		return;
+	}
+#ifdef MACDISK
 	loc_of(dp.fvol, to, lt);
 	hfs_ask(NULL, 0, "k", lt, NULL);
 	{
@@ -8859,6 +8991,7 @@ static void to_trash(void)
 	hfs_ask(NULL, 0, "x", lt, NULL);
 	loc_of(dp.fvol, dp.from, lf);
 	hfs_ask(trashed, dp.fvol, "r", lf, lt);
+#endif
 }
 
 static int trash_full(void) { return trash_ram + trash_pf > 0; }
@@ -8913,12 +9046,17 @@ static void empty_ok(int yes)
 		return;
 	if (trash_ram)
 		emptied_ram(rm_tree("/tmp/.Trash", 0) == 0);
+#ifdef MACDISK
 	for (v = 0; v < TRASH_VOLS; v++)
 		if (trash_mac[v] && dicons[2 + v].state == VS_HFS) {
 			loc[1] = '0' + v;
 			trash_dir(2 + v, loc + 2);
 			hfs_ask(emptied_pf, 2 + v, "x", loc, NULL);
 		}
+#else
+	(void)v;
+	(void)loc;
+#endif
 }
 
 static void empty_trash(void)
@@ -9341,7 +9479,11 @@ static int grp_busy(void)
 {
 	int i;
 
-	if (hq_n || dp.wait || (nwins && wins[nwins - 1]->ops == &alert_ops))
+	if (
+#ifdef MACDISK
+	    hq_n ||
+#endif
+	    dp.wait || (nwins && wins[nwins - 1]->ops == &alert_ops))
 		return 1;
 	for (i = 0; i < NJOBS; i++)
 		if (jobs[i].pid)
@@ -9517,6 +9659,7 @@ static void ren_start(void)
 		if (!f || f->sel != ren.item || ren.item >= f->n || f->vol == 0 || f->vol == TRASH)
 			return;			/* (Nugget's can't be changed; the Trash's, no) */
 		name = f->items[ren.item].name;
+#ifdef APPDISK
 		/* (the ProFile's folders the desktop looks for by name) */
 		if ((f->vol == pf_vol || pf_count(f->vol)) && strchr(f->path, ':') == f->path + strlen(f->path) - 1 &&
 		    (!strcmp(name, "Applications") || !strcmp(name, "Games") ||
@@ -9524,6 +9667,7 @@ static void ren_start(void)
 			alert("Unable to rename this item.", "OK", NULL, NULL);
 			return;
 		}
+#endif
 	} else {
 #ifdef PROFILE
 		if (dsel != ren.desk || (ren.desk == 2 && dicons[2].state != VS_HFS))
@@ -9607,6 +9751,7 @@ static void ren_end(int keep)
 
 static void ren_file_done(const char *a, int vol)
 {
+#ifdef MACDISK
 	if (!ok(a)) {
 		char w[80], m[120];
 
@@ -9614,6 +9759,9 @@ static void ren_file_done(const char *a, int vol)
 		cat(m, sizeof(m), "It couldn't be renamed (", field(a, 2, w, sizeof(w)), ").", (char *)0);
 		alert(m, "OK", NULL, NULL);
 	}
+#else
+	(void)a;
+#endif
 	after_change(vol, vol);
 }
 
@@ -14334,6 +14482,7 @@ static void desk_pic_read(const char *a, int d)
  * more to unpack it; this, 0.3 to find it, 0.4 to read its bits as they
  * are (RAW_AT). pic_loc: where it is, for "c" if this can't be.
  */
+#ifndef NO_HFS
 #define PIC_RUNS	12
 static unsigned long *pic_run;	/* [PIC_RUNS][2]: block, count */
 static int pic_nrun;
@@ -14403,7 +14552,70 @@ static void desk_pic_where(const char *a, int d)
 	free(pic_loc);
 	pic_loc = NULL;
 }
+#endif
 
+#ifdef NO_HFS
+/* POSIX wallpaper lookup: user override in ~/.config/nugdesk/wallpapers first,
+ * then built-in /wallpapers on HD00 romfs. */
+static int wp_find_path(const char *name, char *out, int outsz)
+{
+	if (!name || !*name)
+		return 0;
+	if (dicons[HOME_VOL].state == VS_UNIX) {
+		out[0] = 0;
+		cat(out, outsz, "/root/.config/nugdesk/wallpapers/", name, (char *)0);
+		if (access(out, R_OK) == 0)
+			return 1;
+	}
+	out[0] = 0;
+	cat(out, outsz, "/wallpapers/", name, (char *)0);
+	return access(out, R_OK) == 0;
+}
+
+static int wp_load_bits(const char *path, u8 *dst)
+{
+	struct stat st;
+	int fd, done = 0;
+	char m[4];
+	u8 *b = NULL;
+
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	if (fstat(fd, &st) == 0 && st.st_size > 512) {
+		long n = st.st_size;
+
+		if (RAW_AT(n) >= 512 &&
+		    pread(fd, m, 4, RAW_AT(n) + PIC_BYTES) == 4 &&
+		    !memcmp(m, wpt(T_RAW), 4) &&
+		    pread(fd, dst, PIC_BYTES, RAW_AT(n)) == PIC_BYTES)
+			done = 1;
+		if (!done && n < 65536 && (b = malloc(n))) {
+			if (pread(fd, b, n, 0) == n)
+				done = pntg_bits(b, n, dst);
+			free(b);
+		}
+	}
+	close(fd);
+	return done;
+}
+
+static void desk_pic_load(const char *name, int d)
+{
+	char path[160];
+	u8 *pic;
+
+	(void)d;
+	if (!wp_find_path(name, path, sizeof(path)))
+		return;
+	if (!(pic = malloc(PIC_BYTES + 32)))
+		return;
+	if (wp_load_bits(path, pic))
+		set_desk_picture(pic, name);
+	else
+		free(pic);
+}
+#else
 static void desk_pic_load(const char *name, int d)
 {
 	if (pic_pend || !(pic_pend = malloc(PIC_BYTES + 32)) || !(pic_loc = malloc(100))) {
@@ -14419,6 +14631,7 @@ static void desk_pic_load(const char *name, int d)
 	pic_nrun = 0;
 	hfs_ask_next(desk_pic_where, d, "p", pic_loc, NULL);	/* (first: it's waited for) */
 }
+#endif
 #endif
 
 
@@ -14682,6 +14895,7 @@ static void prefs_save(void)
 		free(b);
 		return;
 	}
+#ifdef APPDISK
 	if (dicons[pf_vol].state != VS_HFS || dicons[pf_vol].locked || !(b = malloc(PREFS_MAX)))
 		return;
 	n = prefs_text(b);
@@ -14700,6 +14914,9 @@ static void prefs_save(void)
 	strcat(loc, ":Desktop");
 	hfs_ask(NULL, 0, "x", loc, NULL);
 	hfs_ask(prefs_saved, 0, "c", "/tmp/.prefsave", loc);
+#else
+	(void)loc;
+#endif
 }
 #else
 #define PREFS_MAX	64
@@ -16114,6 +16331,7 @@ static void wp_pic_in(struct wallp *p, int good)
 		wp_apply(p, then == 2);
 }
 
+#ifndef NO_HFS
 static struct wallp *wp_asked(int ctx)
 {
 	struct wallp *p = wp_win ? wp_win->data : NULL;
@@ -16157,7 +16375,119 @@ static void wp_raw_read(const char *a, int ctx)
 		hfs_ask(wp_pic_read, p->want, "c", loc, wpt(T_WPSEL));
 	}
 }
+#endif
 
+#ifdef NO_HFS
+static void wp_read_all(struct wallp *p)
+{
+	char path[160];
+	int good = 0;
+
+	if (!p->img && !(p->img = malloc(PIC_BYTES + 4))) {
+		wp_pic_in(p, 0);
+		return;
+	}
+	if (wp_find_path(p->names[p->cur], path, sizeof(path)))
+		good = wp_load_bits(path, p->img);
+	wp_pic_in(p, good);
+}
+
+static void wp_choose(struct win *w, int k)
+{
+	struct wallp *p = w->data;
+	char path[160], b[TH_BYTES];
+	int fd, n = 0;
+
+	if (k == p->cur && p->th_ok)
+		return;
+	p->cur = k;
+	p->img_ok = p->th_ok = p->then = 0;
+	++p->want;
+	if (k < p->top)
+		p->top = k;
+	if (k >= p->top + WLN)
+		p->top = k - WLN + 1;
+	if (p->sizes[k] > 512 + TH_BYTES && wp_find_path(p->names[k], path, sizeof(path))) {
+		fd = open(path, O_RDONLY);
+		if (fd >= 0) {
+			n = pread(fd, b, TH_BYTES, p->sizes[k] - TH_BYTES);
+			close(fd);
+		}
+	}
+	if (n == TH_BYTES && !memcmp(b, wpt(T_MAGIC), 4)) {
+		memcpy(p->thumb, b + 4, TH_BYTES - 4);
+		p->th_ok = 1;
+		wp_pic_msg(p);
+		wp_list_part(w);
+		wp_th_part(w);
+		wp_msg_part(w);
+	} else {
+		wp_read_all(p);
+		wp_list_part(w);
+	}
+}
+
+static void wp_scan_dir(struct wallp *p, const char *dir)
+{
+	DIR *d = opendir(dir);
+	struct dirent *de;
+	struct stat st;
+	char path[160];
+	int i;
+
+	if (!d)
+		return;
+	while ((de = readdir(d)) && p->n < WPN) {
+		if (de->d_name[0] == '.' || strlen(de->d_name) > 31)
+			continue;
+		for (i = 0; i < p->n; i++)
+			if (!strcmp(p->names[i], de->d_name))
+				break;
+		if (i < p->n)
+			continue;
+		path[0] = 0;
+		cat(path, sizeof(path), dir, "/", de->d_name, (char *)0);
+		if (stat(path, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 512)
+			continue;
+		p->sizes[p->n] = st.st_size;
+		strcpy(p->names[p->n++], de->d_name);
+	}
+	closedir(d);
+}
+
+static void wp_list(struct win *w)
+{
+	struct wallp *p = w->data;
+	int i, j, c = 0;
+
+	p->listed = 2;
+	p->n = 0;
+	if (dicons[HOME_VOL].state == VS_UNIX)
+		wp_scan_dir(p, "/root/.config/nugdesk/wallpapers");
+	wp_scan_dir(p, "/wallpapers");
+	for (i = 1; i < p->n; i++)
+		for (j = i; j > 0 && strcasecmp(p->names[j - 1], p->names[j]) > 0; j--) {
+			char tn[32];
+			long ts = p->sizes[j];
+
+			strcpy(tn, p->names[j]);
+			strcpy(p->names[j], p->names[j - 1]);
+			strcpy(p->names[j - 1], tn);
+			p->sizes[j] = p->sizes[j - 1];
+			p->sizes[j - 1] = ts;
+		}
+	if (!p->n) {
+		if (p->mode)
+			wp_msg(wpt(T_NOPICS));
+		wp_list_part(w);
+		return;
+	}
+	for (i = 0; i < p->n; i++)
+		if (!strcmp(p->names[i], desk_pic_name))
+			c = i;
+	wp_choose(w, c);
+}
+#else
 /* (where the chosen one is: in loc) */
 static void wp_loc(struct wallp *p, char *loc, int n)
 {
@@ -16294,6 +16624,7 @@ static void wp_list(struct win *w)
 	strcpy(p->msg, wpt(T_LOOK));
 	hfs_ask(wp_listed, 0, "l", loc, NULL);
 }
+#endif
 
 /* Pattern, or Picture: the window's middle drawn again */
 static void wp_mode(struct win *w, int m)
@@ -16379,7 +16710,16 @@ static void wp_apply(struct wallp *p, int save)
 		set_desk_picture(c, p->names[p->cur]);
 	} else
 		set_desk_pattern(p->pat);
-	if (save) {		/* (with the rest the desktop keeps: NugPrefs:Desktop) */
+	if (save) {		/* (with the rest the desktop keeps: ~/.config/nugdesk/desktop or NugPrefs) */
+#ifdef NO_HFS
+		if (dicons[HOME_VOL].state != VS_UNIX) {
+			wp_msg("Home disk is not mounted.");
+			return;
+		}
+		prefs_save();
+		wp_msg("Saved in Home preferences.");
+		return;
+#else
 		if (dicons[pf_vol].state != VS_HFS || dicons[pf_vol].locked) {
 			wp_msg("To save it, insert a Mac disk.");
 			return;
@@ -16396,6 +16736,7 @@ static void wp_apply(struct wallp *p, int save)
 			wp_msg(m);
 		}
 		return;
+#endif
 	}
 	wp_msg(p->mode ? wpt(T_SET) : "Desktop pattern applied.");
 #else
@@ -18820,6 +19161,8 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 #ifdef APPDISK
 	if (c == launch_app)
 		launch_wait_done();
+#elif defined(NO_HFS)
+	sdk_wait_done();
 #endif
 
 	if (id < 1 || id > NP_MAXWIN || aw_find(c, id))
@@ -19205,6 +19548,8 @@ static void app_gone(struct appc *c)
 #ifdef APPDISK
 	if (c == launch_app)
 		launch_wait_done();
+#elif defined(NO_HFS)
+	sdk_wait_done();
 #endif
 
 	fd_unwatch(c->in);
@@ -19556,10 +19901,6 @@ again:
 	}
 	c->n += n;
 	bb = R(0, 0, 0, 0);
-	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE &&
-	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE))))
-		bb = batch_rows(c, 0);
-	if (!r_empty(bb)) {
 		int y, bx0 = bb.x0 >> 3, bx1 = (bb.x1 + 7) >> 3;
 
 		ptr_hide_r(bb);
@@ -20095,8 +20436,157 @@ static int app_launch(const char *path, const char *run)
 }
 
 /* the apps of their own in /apps (the Apps menu's, after the built-in ones) */
+#ifndef NSDK
 #define NSDK	8
+#endif
 
+#ifdef NO_HFS
+static int sdk_loaded;
+static struct win *sdk_wait;
+
+static void sdk_wait_done(void)
+{
+	if (sdk_wait) {
+		struct win *w = sdk_wait;
+
+		sdk_wait = NULL;
+		win_close(w);
+	}
+}
+
+static int sdk_dir_idx(const char *dir)
+{
+	int i;
+
+	for (i = 0; i < nsdk_dirs; i++)
+		if (!strcmp(sdk_dirs[i], dir))
+			return i;
+	if (nsdk_dirs >= NSDK_DIRS)
+		return -1;
+	strncpy(sdk_dirs[nsdk_dirs], dir, 31);
+	sdk_dirs[nsdk_dirs][31] = 0;
+	return nsdk_dirs++;
+}
+
+static void sdk_scan(void)
+{
+	int fd, n;
+	char buf[2048];
+
+	if (sdk_loaded)
+		return;
+	sdk_loaded = 1;
+	nsdk = 0;
+	nsdk_dirs = 0;
+
+	/* Fast path: read pre-configured /apps/.apps.idx (single SCSI sector) */
+	fd = open("/apps/.apps.idx", O_RDONLY);
+	if (fd >= 0) {
+		n = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (n > 0) {
+			char *p = buf, *e;
+
+			buf[n] = 0;
+			while (*p && nsdk < NSDK) {
+				char *sl;
+				int ci = -1;
+
+				e = strchr(p, '\n');
+				if (e)
+					*e++ = 0;
+				else
+					e = p + strlen(p);
+				if (*p && *p != '#' && *p != '.') {
+					int l = strlen(p);
+
+					if (l > 0 && p[l - 1] == '\r')
+						p[--l] = 0;
+					sl = strchr(p, '/');
+					if (sl) {
+						*sl++ = 0;
+						ci = sdk_dir_idx(p);
+						p = sl;
+					}
+					if (*p && strlen(p) <= 31 && (ci >= 0 || !sl)) {
+						strcpy(sdk_names[nsdk], p);
+						sdk_cat[nsdk++] = ci;
+					}
+				}
+				p = e;
+			}
+			return;
+		}
+	}
+
+	/* Fallback if .apps.idx is missing: one-time directory scan without
+	 * opening/seeking every binary on SCSI. */
+	{
+		DIR *d = opendir("/apps");
+		struct dirent *de;
+		char p[128];
+		struct stat st;
+
+		if (!d)
+			return;
+		while ((de = readdir(d))) {
+			if (de->d_name[0] == '.' || strlen(de->d_name) > 31)
+				continue;
+			strcpy(p, "/apps/");
+			strcat(p, de->d_name);
+			if (lstat(p, &st) < 0)
+				continue;
+			if (S_ISDIR(st.st_mode)) {
+				DIR *sd;
+				struct dirent *sde;
+				int ci = sdk_dir_idx(de->d_name);
+
+				if (ci < 0)
+					continue;
+				if ((sd = opendir(p))) {
+					while ((sde = readdir(sd)) && nsdk < NSDK) {
+						char sp[160];
+						struct stat sst;
+
+						if (sde->d_name[0] == '.' || strlen(sde->d_name) > 31)
+							continue;
+						sp[0] = 0;
+						cat(sp, sizeof(sp), p, "/", sde->d_name, (char *)0);
+						if (lstat(sp, &sst) < 0 || !S_ISREG(sst.st_mode))
+							continue;
+						strcpy(sdk_names[nsdk], sde->d_name);
+						sdk_cat[nsdk++] = ci;
+					}
+					closedir(sd);
+				}
+			} else if (S_ISREG(st.st_mode) && nsdk < NSDK) {
+				strcpy(sdk_names[nsdk], de->d_name);
+				sdk_cat[nsdk++] = -1;
+			}
+		}
+		closedir(d);
+	}
+}
+
+static void sdk_run(int i)
+{
+	char p[128], m[60];
+
+	if (i < 0 || i >= nsdk)
+		return;
+	p[0] = 0;
+	if (sdk_cat[i] >= 0 && sdk_cat[i] < nsdk_dirs)
+		cat(p, sizeof(p), "/apps/", sdk_dirs[(int)sdk_cat[i]], "/", sdk_names[i], (char *)0);
+	else
+		cat(p, sizeof(p), "/apps/", sdk_names[i], (char *)0);
+	sdk_wait_done();
+	m[0] = 0;
+	cat(m, sizeof(m), "Opening ", sdk_names[i], "...", (char *)0);
+	sdk_wait = wait_open(m);
+	if (app_launch(p, NULL) < 0)
+		sdk_wait_done();
+}
+#else
 static void sdk_scan(void)
 {
 	DIR *d = opendir("/apps");
@@ -20129,6 +20619,7 @@ static void sdk_run(int i)
 	strcat(p, sdk_names[i]);
 	app_launch(p, NULL);
 }
+#endif
 
 /* at the end: the apps told (their pipes closed), and waited for a little */
 #ifdef ROOMCHECK
@@ -20344,7 +20835,7 @@ static void draw_mitem(int i, int hot)
  * item's right while that item's hot, its own items, what's under it
  * kept as the menu's is.
  */
-#ifdef APPDISK
+#if defined(APPDISK) || defined(NO_HFS)
 /* (its items: allocated while it's open -- kept, 1.2 KB, they took the
  * desktop's data past the 32 KB a process may have beside a shell) */
 static struct mitem *subitems;
@@ -20395,6 +20886,20 @@ static void open_sub(int item)
 
 	close_sub();
 	sub_n = 0;
+#ifdef NO_HFS
+	if (!(subitems = malloc(NSDK * sizeof(*subitems))))
+		return;
+	for (i = 0; i < nsdk && sub_n < NSDK; i++)
+		if (sdk_cat[i] == mitems[item].arg) {
+			struct mitem *m = &subitems[sub_n++];
+
+			memset(m, 0, sizeof(*m));
+			strncpy(m->label, sdk_names[i], sizeof(m->label) - 1);
+			m->action = A_SDK;
+			m->arg = i;
+			m->enabled = 1;
+		}
+#else
 	if (!(subitems = malloc(NPF * sizeof(*subitems))))
 		return;
 	{				/* its kind's apps, by name */
@@ -20412,6 +20917,7 @@ static void open_sub(int item)
 				m->enabled = 1;
 			}
 	}
+#endif
 	for (i = 1; i < sub_n; i++)
 		for (j = i; j > 0 && strcasecmp(subitems[j - 1].label, subitems[j].label) > 0; j--) {
 			struct mitem t = subitems[j];
@@ -21274,7 +21780,7 @@ static void mouse_moved(void)
 		}
 		if (!menu_tracking && !menu_sticky)
 			return;
-#ifdef APPDISK
+#if defined(APPDISK) || defined(NO_HFS)
 		if (in_sub(mx, my)) {		/* in the submenu: its item lit */
 			struct rect old = clip;
 
@@ -21308,7 +21814,7 @@ static void mouse_moved(void)
 			if (it >= 0)
 				draw_mitem(it, 1);
 			clip = old;
-#ifdef APPDISK
+#if defined(APPDISK) || defined(NO_HFS)
 			if (it >= 0 && !menu_owner && mitems[it].action == A_SUB)
 				open_sub(it);
 #endif
@@ -21394,7 +21900,7 @@ static void mouse_up(void)
 		int it = mitem_at(mx, my);
 
 		menu_tracking = 0;
-#ifdef APPDISK
+#if defined(APPDISK) || defined(NO_HFS)
 		if (in_sub(mx, my)) {		/* an app chosen (or not) */
 			int s = subitem_at(mx, my);
 			struct mitem m;
@@ -21410,9 +21916,11 @@ static void mouse_up(void)
 				case A_SDK:
 					sdk_run(m.arg);
 					break;
+#ifdef APPDISK
 				case A_PFAPP:
 					pf_app_open(pf_apps[m.arg]);
 					break;
+#endif
 				}
 			return;
 		}
@@ -21817,6 +22325,11 @@ int main(int argc, char **argv)
 #endif
 	if (home_mounted())
 		dicons[HOME_VOL].state = VS_UNIX;
+#ifdef NO_HFS
+	if (apps_mounted())
+		dicons[APPS_VOL].state = VS_UNIX;
+	sdk_scan();
+#endif
 	keep_in(1);
 	tl("start", 0);
 	/* one desktop at a time (a second would draw over the first, its
@@ -21899,6 +22412,12 @@ int main(int argc, char **argv)
 #endif
 #ifdef MACDISK
 	prefs_load_home(-1);
+#elif defined(NO_HFS)
+	if (!prefs_load_home(0)) {
+#ifdef WALLPICS
+		desk_pic_load(wpt(T_DEFAULT), 0);
+#endif
+	}
 #endif
 	clock_tick();
 	repaint(R(0, 0, SW, SH));

@@ -8283,7 +8283,7 @@ index 000000000..000000000
 +#define FF_SFN_BUF	12
 +#define FF_FS_RPATH	0
 +
-+#define FF_VOLUMES	2	/* Home + NugWiki corpus */
++#define FF_VOLUMES	4	/* Home + Apps + NugWiki corpus + spare */
 +#define FF_STR_VOLUME_ID 0
 +#define FF_MULTI_PARTITION 0
 +#define FF_MIN_SS	512
@@ -23943,7 +23943,7 @@ new file mode 100644
 index 000000000..000000000
 --- /dev/null
 +++ b/fs/macfat/macfat_vfs.c
-@@ -0,0 +1,1181 @@
+@@ -0,0 +1,1182 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * macfat: lightweight FAT16/FAT32 VFS filesystem for Nugget Linux on the
@@ -24414,6 +24414,7 @@ index 000000000..000000000
 +	.llseek		= generic_file_llseek,
 +	.read_iter	= macfat_file_read_iter,
 +	.write_iter	= macfat_file_write_iter,
++	.mmap		= generic_file_readonly_mmap,
 +	.open		= macfat_file_open,
 +	.release	= macfat_file_release,
 +	.fsync		= macfat_file_fsync,

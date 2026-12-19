@@ -63,6 +63,12 @@ else
   rm -f $H
 fi
 
+# Pre-build dithered wallpapers so build-userland.sh can include /wallpapers in romfs
+if ls wallpapers 2>/dev/null | grep -qiE "\.(png|jpe?g)$"; then
+  rm -rf floppy/build/wallpapers
+  $PY -I floppy/mkwallpapers.py wallpapers floppy/build/wallpapers
+fi
+
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
 docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET -e HDROOT=$HDROOT -e RADIUS=${RADIUS:-} -e RADIUS_VERBOSE=${RADIUS_VERBOSE:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
@@ -157,11 +163,9 @@ mk() {	# out.dsk [mkfloppy options]
 # (the user's Game Boy cartridges, if gbemu/ has any: a ROMs folder -- in
 # the hard disks, never the repository; GBROMS: another folder of them)
 ROMS=; ls ${GBROMS:-../gbemu}/*.gb >/dev/null 2>&1 && ROMS="--roms ${GBROMS:-../gbemu}"
-# (the desktop's pictures, from wallpapers/'s images: dithered, as MacPaint
-# documents, in the hard disks' Wallpapers folder -- mkwallpapers.py)
-if ls ../wallpapers 2>/dev/null | grep -qiE "\.(png|jpe?g)$"; then
-  rm -rf build/wallpapers
-  $PY -I mkwallpapers.py ../wallpapers build/wallpapers && ROMS="$ROMS --wallpapers build/wallpapers"
+# (the desktop's pictures, already built into build/wallpapers above)
+if [ -d build/wallpapers ] && [ -z "$RADIUS" ]; then
+  ROMS="$ROMS --wallpapers build/wallpapers"
 fi
 PFX=nugget-68k${RADIUS:+-radius}
 if [ $WHAT = shell ]; then
@@ -186,7 +190,12 @@ else
     # (DOOM, if it's been built -- doom/make-doom-image.sh, from a WAD that
     # isn't ours to pass on: its own system, booted from the desktop's
     # "Boot into DOOM"; the disk then 10 MB)
-    if [ -f ../doom/build/image.bin ]; then
+    if [ -n "$RADIUS" ]; then
+      # Radius uses dedicated HD20_apps.hda (/apps) and /wallpapers in romfs:
+      # keep HD00 lean with just kernel + romfs.bin.
+      mk ${PFX}-hd.dsk $HDS --size $((3 * 1024 * 1024)) --volname "Nugget HD"
+      ./mkapps-hda.sh build/apps ../../HD20_apps.hda
+    elif [ -f ../doom/build/image.bin ]; then
       mk ${PFX}-hd.dsk $HDS --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
     else
       mk ${PFX}-hd.dsk $HDS --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
