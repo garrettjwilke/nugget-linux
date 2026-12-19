@@ -103,7 +103,9 @@ if [ -n "$RADIUS" ]; then
   rm -f $R/bin/fputest.gdb
   $FLTHDR -s 4096 $R/bin/fputest >/dev/null
 fi
-install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
+if [ -z "$RADIUS" ] && [ -z "$HDROOT" ]; then
+  install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
+fi
 # askfirst: the modem port's shell only on Enter (skip on Radius: no serial port, saves ~24 KB RAM)
 if [ -z "$RADIUS" ]; then
   ${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
@@ -112,12 +114,14 @@ if [ -z "$RADIUS" ]; then
   rm -f $R/bin/askfirst.gdb
   $FLTHDR -s 1024 $R/bin/askfirst >/dev/null
 fi
-# fdcopy: nuggetinstall's one-drive copy (see fdcopy.c), as askfirst
-${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
-  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-  -o $R/bin/fdcopy $U/fdcopy.c
-rm -f $R/bin/fdcopy.gdb
-$FLTHDR -s 2048 $R/bin/fdcopy >/dev/null
+# fdcopy: nuggetinstall's one-drive copy (see fdcopy.c), skip when no floppies
+if [ -z "$RADIUS" ] && [ -z "$HDROOT" ]; then
+  ${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -o $R/bin/fdcopy $U/fdcopy.c
+  rm -f $R/bin/fdcopy.gdb
+  $FLTHDR -s 2048 $R/bin/fdcopy >/dev/null
+fi
 # evtest: what the mouse/keyboard report (no C library, so about 1 KB)
 ${CROSS}gcc -Os $CPU_CFLAGS -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
 rm -f $R/bin/evtest.gdb
@@ -130,7 +134,7 @@ $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 build_nugdesk() {
   /userland/nugdesk-fonts.sh /tmp
   ${CROSS}gcc --sysroot=$SYSROOT -DMACPLUS $3 $NUGDESK_CFLAGS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
-    $OPT_CFLAGS $CPU_CFLAGS -msep-data -fno-common \
+    -Os $CPU_CFLAGS -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c \
     $U/str68000.S $U/draw68000.S	# (memcpy... and its fills' and text's rows by hand)
@@ -206,6 +210,10 @@ if [ -n "$NET" ]; then
   # Lisa's are on its ProFile (make-floppy.sh: nugget-68k-apps.dsk)
   echo desktop > $D/etc/disk2
   echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
-  build_nugdesk $D "Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
+  if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
+    build_nugdesk $D "Eyes NugEdit NugMon NugTerm" -DNO_FLOPPIES
+  else
+    build_nugdesk $D "Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
+  fi
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

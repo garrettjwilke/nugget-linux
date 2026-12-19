@@ -45,6 +45,7 @@ static unsigned char used[NP_MAXWIN + 1];
  * 0 takes it back: answered at once (we're in nug_event, not drawing).
  */
 static struct { int on, pend, x, y, w, h, noptr, moves, px, py; } dr[NP_MAXWIN + 1];
+static struct { int x, y, w, h; } wb[NP_MAXWIN + 1];
 static void cap_answer(int win, int on, int x, int y);	/* (nug_capture's) */
 static int cap_win, cap_early, cap_own;	/* (cap_own: cap_x, cap_y ours, read here) */
 static int ptr_win, ptr_x, ptr_y, ptr_b;	/* (the pointer as the desktop last said: its
@@ -70,6 +71,10 @@ static int scr_stride;
 
 int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
 int nug_screen_x(int win) { return nug_direct(win) ? dr[win].x : 0; }
+int nug_win_x(int win) { return win >= 1 && win <= NP_MAXWIN ? wb[win].x : 0; }
+int nug_win_y(int win) { return win >= 1 && win <= NP_MAXWIN ? wb[win].y : 0; }
+int nug_win_w(int win) { return win >= 1 && win <= NP_MAXWIN ? wb[win].w : 0; }
+int nug_win_h(int win) { return win >= 1 && win <= NP_MAXWIN ? wb[win].h : 0; }
 
 /*
  * The pointer, while a window's leased: the desktop doesn't draw it over
@@ -559,7 +564,28 @@ static int parse(struct nug_event *e)
 			break;
 		}
 		goto xy;
-	case NE_SIZE: e->type = NUG_SIZE;
+	case NE_SIZE:
+		e->type = NUG_SIZE;
+		e->x = field(in, 0);
+		e->y = field(in, 1);
+		if (e->win >= 1 && e->win <= NP_MAXWIN) {
+			wb[e->win].w = e->x;
+			wb[e->win].h = e->y;
+		}
+		break;
+	case NE_BOUNDS:
+		e->type = NUG_BOUNDS;
+		e->x = field(in, 0);
+		e->y = field(in, 1);
+		e->x1 = field(in, 2);
+		e->y1 = field(in, 3);
+		if (e->win >= 1 && e->win <= NP_MAXWIN) {
+			wb[e->win].x = e->x;
+			wb[e->win].y = e->y;
+			wb[e->win].w = e->x1;
+			wb[e->win].h = e->y1;
+		}
+		break;
 	xy:
 		e->x = field(in, 0);
 		e->y = field(in, 1);
@@ -1650,11 +1676,48 @@ int nug_window(int w, int h, int flags, const char *title)
 	used[i] = 1;
 	dr[i].noptr = (flags & NUG_NOPOINTER) != 0;
 	dr[i].moves = (flags & NUG_MOVES) != 0;
+	wb[i].x = wb[i].y = NUG_POS_AUTO;
+	wb[i].w = w;
+	wb[i].h = h;
 	f[0] = w;
 	f[1] = h;
 	f[2] = flags;
 	msg(NP_OPEN, i, f, 3, title, strlen(title));
 	return i;
+}
+
+int nug_window_at(int x, int y, int w, int h, int flags, const char *title)
+{
+	short f[5];
+	int i;
+
+	for (i = 1; i <= NP_MAXWIN && used[i]; i++)
+		;
+	if (i > NP_MAXWIN)
+		return -1;
+	used[i] = 1;
+	dr[i].noptr = (flags & NUG_NOPOINTER) != 0;
+	dr[i].moves = (flags & NUG_MOVES) != 0;
+	wb[i].x = x;
+	wb[i].y = y;
+	wb[i].w = w;
+	wb[i].h = h;
+	f[0] = x;
+	f[1] = y;
+	f[2] = w;
+	f[3] = h;
+	f[4] = flags;
+	msg(NP_OPEN_AT, i, f, 5, title, strlen(title));
+	return i;
+}
+
+void nug_set_bounds(int win, int x, int y, int w, int h)
+{
+	short f[4] = { x, y, w, h };
+
+	if (win < 1 || win > NP_MAXWIN)
+		return;
+	msg(NP_BOUNDS, win, f, 4, NULL, 0);
 }
 
 void nug_pointer_areas(int win, const short *a, int n)
@@ -2095,6 +2158,44 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 {
 	short f[6] = { x0, y0, x1, y1, dx, dy };
 
+	/* Fast path for leased NUG_DIRECT windows: scroll /dev/fb0 directly
+	 * when horizontally byte-aligned and no desktop commands are pending. */
+	if (nug_direct(win) && scr && !ntpend && !tpend_full && !(dx & 7) &&
+	    ((dr[win].x + x0) & 7) == 0 && ((dr[win].x + x1) & 7) == 0) {
+		int sx0 = x0 < 0 ? 0 : x0;
+		int sy0 = y0 < 0 ? 0 : y0;
+		int sx1 = x1 > dr[win].w ? dr[win].w : x1;
+		int sy1 = y1 > dr[win].h ? dr[win].h : y1;
+
+		if (sx0 < sx1 && sy0 < sy1 && (dx || dy)) {
+			int b0 = (dr[win].x + sx0) >> 3;
+			int b1 = (dr[win].x + sx1) >> 3;
+			int db = dx >> 3;
+			int sb0 = b0 - (db > 0 ? 0 : db);
+			int sb1 = b1 - (db > 0 ? db : 0);
+			int nb = sb1 - sb0;
+
+			if (nb > 0) {
+				int r, r0 = sy0 + dr[win].y, r1 = sy1 + dr[win].y;
+
+				ptr_off();
+				if (dy > 0) {
+					for (r = r1 - 1; r >= r0 + dy; r--)
+						memmove(scr + r * scr_stride + sb0 + db,
+							scr + (r - dy) * scr_stride + sb0, nb);
+				} else if (dy < 0) {
+					for (r = r0; r < r1 + dy; r++)
+						memmove(scr + r * scr_stride + sb0 + db,
+							scr + (r - dy) * scr_stride + sb0, nb);
+				} else {
+					for (r = r0; r < r1; r++)
+						memmove(scr + r * scr_stride + sb0 + db,
+							scr + r * scr_stride + sb0, nb);
+				}
+				return;
+			}
+		}
+	}
 	ptr_desk(win);
 	pend_note(win, x0, y0, x1, y1);
 	msg(NP_SCROLL, win, f, 6, NULL, 0);

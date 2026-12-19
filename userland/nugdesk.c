@@ -113,7 +113,7 @@ typedef unsigned short GR_BITMAP;
 #define APPMENUS 1		/* the menu bar the front app's (its File, Edit, ...),
 				 * the Application menu at the right: System 7's */
 #endif
-#if defined(MACDISK) && !defined(PROFILE)
+#if defined(MACDISK) && !defined(PROFILE) && !defined(NO_FLOPPIES)
 #define FLOPPIES 1		/* (Floppy Saver: the Plus set's) */
 #endif
 #if defined(MACPLUS) && !defined(SINGLE)
@@ -1922,6 +1922,7 @@ struct win_ops {
 	const struct wmenus *menus;		/* menus of its own (NugEdit's strip) */
 	const char *app;			/* a built-in app's: its name (the menu bar's) */
 	const char *const *mnames;		/* (and the titles of its menus there) */
+	void (*moved)(struct win *w);		/* window moved to a new (x, y) */
 };
 
 /* a window's menus: its titles (where they are on the screen), each built
@@ -2374,7 +2375,7 @@ static void new_terminal(void);
 static void nugmon(void);
 static void eyes(void);
 static void about(void);
-#ifdef MACPLUS
+#if defined(MACPLUS) && !defined(NO_FLOPPIES)
 static void nuginstall(void);
 #ifdef FLOPPIES
 static void floppysaver(void);
@@ -2398,7 +2399,7 @@ static const struct app {
 #ifdef EDITOR
 	{ "NugEdit", nugedit },
 #endif
-#ifdef MACPLUS
+#if defined(MACPLUS) && !defined(NO_FLOPPIES)
 	{ "NuggetInstall", nuginstall },
 #endif
 	{ "NugMon", nugmon },
@@ -2612,6 +2613,13 @@ static void build_menu_desk(int which)
 		(void)d;
 		(void)sep;
 #else
+#ifdef NO_FLOPPIES
+		(void)dev;
+		(void)where;
+		(void)d;
+		(void)sep;
+		(void)l;
+#else
 		/* a drive's items together, a separator between the drives */
 		for (d = 0; d < 2; d++) {
 			struct dicon *v = &dicons[2 + d];
@@ -2635,6 +2643,7 @@ static void build_menu_desk(int which)
 				cat(l, sizeof(l), "Initialize ", where[d], " Disk...", (char *)0);
 			add_mitem(l, A_INIT, 2 + d, mac && in);
 		}
+#endif
 #endif
 		if (!menu_n)
 			add_mitem("No Disk Drives", A_NONE, 0, 0);
@@ -2877,7 +2886,7 @@ static struct rect rep_pend;
  * height at once, 22 KB; the Lisa, short of memory: 128 rows at a time.)
  */
 #ifdef MACPLUS
-#define BATCH_ROWS	SH
+#define BATCH_ROWS	128		/* 8 KB buddy block (was SH=342: 32 KB block, saves 24 KB RAM) */
 #else
 #define BATCH_ROWS	128
 #endif
@@ -2885,6 +2894,7 @@ static u8 *band_buf;		/* BATCH_ROWS of the screen's */
 static int banding;
 static struct rect rep_after;
 
+static int glass_win(struct win *w);
 static void repaint_draw(struct rect r);
 static void band_put(const u8 *band, struct rect r);
 
@@ -2910,11 +2920,18 @@ static void repaint(struct rect r)
 	bx1 = (r.x1 + 7) >> 3;
 	for (y = r.y0; y < r.y1; y += BATCH_ROWS) {
 		struct rect s = R(r.x0, y, r.x1, min(r.y1, y + BATCH_ROWS));
-		int i;
+		int i, opaque = (desk_only && !nwins);
 
-		for (i = s.y0; i < s.y1 && !(desk_only && !nwins); i++)	/* (its columns only --
-				 * none, the desktop alone drawn with no windows to keep:
-				 * all of it drawn) */
+		if (!opaque && nwins > 0 && !desk_only && !(s.x0 & 7) && !(s.x1 & 7)) {
+			struct win *fw = front();
+			if (fw && !fw->tile && !glass_win(fw)) {
+				struct rect fc = w_content(fw);
+				if (s.x0 >= fc.x0 && s.y0 >= fc.y0 && s.x1 <= fc.x1 && s.y1 <= fc.y1)
+					opaque = 1;
+			}
+		}
+		for (i = s.y0; i < s.y1 && !opaque; i++)	/* (its columns only --
+				 * skipped when s is fully covered by opaque content) */
 			memcpy(band_buf + (i - s.y0) * STRIDE + bx0, scr_fb + i * STRIDE + bx0,
 			       bx1 - bx0);
 		fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
@@ -3342,6 +3359,8 @@ static void move_window(struct win *w, int x, int y)
 		/* (the window once, then what it uncovered: each drawn once) */
 		repaint(now);
 		repaint_minus(was, now);
+		if (w->ops->moved)
+			w->ops->moved(w);
 		return;
 	}
 	ptr_hide_r(R(min(was.x0, now.x0), min(was.y0, now.y0), max(was.x1, now.x1),
@@ -3358,6 +3377,8 @@ static void move_window(struct win *w, int x, int y)
 	/* (the bytes either side: what was beside it came too) */
 	repaint(R(now.x0 & ~7, now.y0, now.x0, now.y1));
 	repaint(R(now.x1, now.y0, (now.x1 + 7) & ~7, now.y1));
+	if (w->ops->moved)
+		w->ops->moved(w);
 }
 
 /* a menu open, or an outline up: drawing waits */
@@ -6026,8 +6047,10 @@ static const struct app *builtin(const char *name)
 		return builtin("NugMon");
 	if (!strcasecmp(name, "xeyes"))
 		return builtin("Eyes");
+#if defined(MACPLUS) && !defined(NO_FLOPPIES)
 	if (!strcasecmp(name, "nuginstall"))
 		return builtin("NuggetInstall");
+#endif
 	return NULL;
 }
 
@@ -6209,6 +6232,48 @@ static void folder_goto(struct win *w, int vol)
 }
 #endif
 
+static void folder_scroll_redraw(struct win *w, int was)
+{
+	struct folder *f = w->data;
+	int sx = f_side(w);
+	int top = f->list ? LHDR : 0;
+	int dy = -(f->scroll - was);
+	int vh = w->h - top;
+
+	if (dy == 0)
+		return;
+	if (w == front() && w_clear(w) && !quiet() && !w->tile &&
+	    vh > 0 && (dy > 0 ? dy < vh : -dy < vh)) {
+		int x0 = w->x + sx, x1 = w->x + w->w - SBW;
+		int y0 = w->y + top, y1 = w->y + w->h;
+		int b0 = (x0 + 7) >> 3, b1 = x1 >> 3, row;
+
+		if (b1 > b0) {
+			struct rect sr = R(x0, y0, x1, y1);
+			ptr_hide_r(sr);
+			if (dy > 0) {
+				for (row = y1 - 1; row >= y0 + dy; row--)
+					memmove(scr_fb + row * STRIDE + b0,
+						scr_fb + (row - dy) * STRIDE + b0, b1 - b0);
+				repaint(R(x0, y0, x1, y0 + dy));
+			} else {
+				for (row = y0; row < y1 + dy; row++)
+					memmove(scr_fb + row * STRIDE + b0,
+						scr_fb + (row - dy) * STRIDE + b0, b1 - b0);
+				repaint(R(x0, y1 + dy, x1, y1));
+			}
+			/* edge bytes if x0 or x1 wasn't byte-aligned */
+			if (x0 & 7)
+				repaint(R(x0, y0, b0 << 3, y1));
+			if (x1 & 7)
+				repaint(R(b1 << 3, y0, x1, y1));
+			repaint(R(x1, w->y, w->x + w->w, w->y + w->h));
+			return;
+		}
+	}
+	win_redraw(w);
+}
+
 static void folder_click(struct win *w, int x, int y, int dbl)
 {
 	struct folder *f = w->data;
@@ -6239,7 +6304,7 @@ static void folder_click(struct win *w, int x, int y, int dbl)
 		}
 		clamp_scroll(w);
 		if (f->scroll != was)
-			win_redraw(w);
+			folder_scroll_redraw(w, was);
 		return;
 	}
 #ifdef FINDER
@@ -6849,8 +6914,10 @@ static void hfsd_start(void)
 	run_clean();
 	have_drive[0] = !access("/dev/profile", F_OK);
 #else
+#ifndef NO_FLOPPIES
 	have_drive[0] = !access("/dev/fd0", F_OK);
 	have_drive[1] = !access("/dev/fd1", F_OK);
+#endif
 	/* a hard disk (HD20, SCSI): drive 1, before an external floppy --
 	 * shown grayed under its name at once, till hfsd has it mounted */
 	if (!access("/dev/hd0", F_OK)) {
@@ -6961,6 +7028,9 @@ static struct appc *full_c;
  * game's frame late -- a hitch every 2 s; after, the next look sees it) */
 static void floppy_tick(void)
 {
+#ifdef NO_FLOPPIES
+	return;
+#else
 	int d, fd, st;
 
 	if (hd_in < 0 || drives_held || hq_n || loop_ms - floppy_at < 2000 || full_c)
@@ -6983,6 +7053,7 @@ static void floppy_tick(void)
 		if (st & 1)
 			mount(d);
 	}
+#endif
 }
 
 static void ejected(const char *a, int d)
@@ -7266,7 +7337,11 @@ static void launch_wait_done(void)
  * disk going) forgets them.
  */
 #define NPFC		6
+#ifdef NO_FLOPPIES
+#define PFC_KEEP	0		/* unlink exited /tmp/.runc* copies immediately to save RAMfs */
+#else
 #define PFC_KEEP	(96 * 1024)
+#endif
 static struct pfc {
 	char loc[80];			/* ProFile:folder:name; "" a free slot */
 	char path[48];
@@ -9602,7 +9677,7 @@ static void ren_moved(int x)
 }
 #endif
 
-#ifdef MACPLUS
+#if defined(MACPLUS) && !defined(NO_FLOPPIES)
 /* ---- NuggetInstall: Nugget Linux onto blank floppies ---- */
 
 /*
@@ -10850,6 +10925,25 @@ static void nuginstall(void)
 
 #endif
 
+#if defined(FLOPPIES) || defined(WALLPICS)
+static const u16 ring_bits[12] = { 0x0F00, 0x30C0, 0x4020, 0x4020, 0x8010, 0x8010,
+	0x8010, 0x8010, 0x4020, 0x4020, 0x30C0, 0x0F00 };
+static const u16 dot_bits[12] = { 0, 0, 0, 0x0F00, 0x1F80, 0x1F80, 0x1F80, 0x1F80,
+	0x0F00, 0, 0, 0 };
+
+/* a radio button: a ring, a dot in it when on (grayed: disabled) */
+static void radio(int x, int y, int on, const char *label, int en)
+{
+	fill(x, y, x + 90, y + 14, WHITE);
+	blit(x, y + 1, 12, 12, ring_bits, P_SET);
+	if (on)
+		blit(x, y + 1, 12, 12, dot_bits, P_SET);
+	text(x + 18, y + (14 - font_h) / 2, label, BLACK);
+	if (!en)
+		fill(x, y, x + 90, y + 14, DIM);
+}
+#endif
+
 #ifdef FLOPPIES
 /* ---- Floppy Saver: format a floppy as a Mac disk, bad sectors set aside ---- */
 
@@ -10884,23 +10978,6 @@ struct saver {
 
 static struct win *sv_win;
 static struct saver *SV;
-
-static const u16 ring_bits[12] = { 0x0F00, 0x30C0, 0x4020, 0x4020, 0x8010, 0x8010,
-	0x8010, 0x8010, 0x4020, 0x4020, 0x30C0, 0x0F00 };
-static const u16 dot_bits[12] = { 0, 0, 0, 0x0F00, 0x1F80, 0x1F80, 0x1F80, 0x1F80,
-	0x0F00, 0, 0, 0 };
-
-/* a radio button: a ring, a dot in it when on (grayed: no such drive) */
-static void radio(int x, int y, int on, const char *label, int en)
-{
-	fill(x, y, x + 90, y + 14, WHITE);
-	blit(x, y + 1, 12, 12, ring_bits, P_SET);
-	if (on)
-		blit(x, y + 1, 12, 12, dot_bits, P_SET);
-	text(x + 18, y + (14 - font_h) / 2, label, BLACK);
-	if (!en)
-		fill(x, y, x + 90, y + 14, DIM);
-}
 
 static void sv_button(int x0, int y0, int x, const char *t, int def)
 {
@@ -17365,11 +17442,13 @@ struct appc {
 #endif
 };
 
+#define AW_NDIRTY	4
 struct awin {
 	struct appc *c;
 	int id, pstride, down, lx, ly;
 	u8 *pic;			/* NULL: drawn on the screen (NUG_REDRAWS) */
-	struct rect dirty;		/* changed: to be shown */
+	struct rect dirty[AW_NDIRTY];	/* disjoint dirty rects to be shown */
+	int ndirty;
 	struct rect expose;		/* NUG_REDRAWS: to be drawn again by the app */
 	int sized;			/* (just resized: it draws it all anyway) */
 	int direct;			/* NPF_DIRECT: it would draw on the screen itself */
@@ -17533,6 +17612,20 @@ static int aw_pic(struct win *w)
 	return a->pic ? 0 : -1;
 }
 
+static void aw_send_bounds(struct win *w)
+{
+	struct awin *a = w->data;
+	short f[4] = { w->x, w->y, w->w, w->h };
+
+	if (a->c)
+		app_send(a->c, NE_BOUNDS, a->id, f, 4, NULL, 0);
+}
+
+static void aw_moved(struct win *w)
+{
+	aw_send_bounds(w);
+}
+
 static void aw_resized(struct win *w)
 {
 	struct awin *a = w->data;
@@ -17543,6 +17636,7 @@ static void aw_resized(struct win *w)
 	else
 		a->sized = 1;		/* (NE_SIZE: it draws everything) */
 	app_send(a->c, NE_SIZE, a->id, f, 2, NULL, 0);
+	aw_send_bounds(w);
 }
 
 static void lease_off(struct win *w);
@@ -17691,8 +17785,10 @@ static void aw_key(struct win *w, const char *s, int n)
 	}
 }
 
-static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_tick, aw_resized,
-				       aw_up };
+static const struct win_ops aw_ops = {
+	.draw = aw_draw, .key = aw_key, .close = aw_close, .click = aw_click,
+	.tick = aw_tick, .resized = aw_resized, .up = aw_up, .moved = aw_moved
+};
 
 #ifdef APPMENUS
 static int over_bar(void);
@@ -18664,12 +18760,49 @@ static struct win *aw_find(struct appc *c, int id)
 
 static int fld(const u8 *m, int i) { return (short)(m[4 + 2 * i] << 8 | m[5 + 2 * i]); }
 
-static void aw_open(struct appc *c, int id, const u8 *m, int len)
+static int clamp_win_x(int x, int w)
+{
+	int maxx = SW - w - 1;
+
+	if (maxx < 8)
+		return max(1, maxx);
+	if (x < 8)
+		x = 8;
+	if (x > maxx)
+		x = maxx;
+	x = (x + 4) & ~7;
+	if (x > maxx)
+		x = maxx & ~7;
+	if (x < 8)
+		x = 8;
+	return x;
+}
+
+static int clamp_win_y(int y, int h)
+{
+	int miny = MBH + TOP;
+	int maxy = SH - h - 1;
+
+	if (maxy < miny)
+		return miny;
+	if (y < miny)
+		return miny;
+	if (y > maxy)
+		return maxy;
+	return y;
+}
+
+static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 {
 	struct win *w;
 	struct awin *a;
 	char t[32];
-	int n = len - 10, ww = fld(m, 0), hh = fld(m, 1);
+	int off = with_pos ? 14 : 10;
+	int n = len - off;
+	int rx = with_pos ? fld(m, 0) : NP_POS_AUTO;
+	int ry = with_pos ? fld(m, 1) : NP_POS_AUTO;
+	int ww = fld(m, with_pos ? 2 : 0), hh = fld(m, with_pos ? 3 : 1);
+	int fl = fld(m, with_pos ? 4 : 2);
 
 #ifdef APPDISK
 	if (c == launch_app)
@@ -18685,7 +18818,7 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	}
 	if (n > 31)
 		n = 31;
-	memcpy(t, m + 10, n > 0 ? n : 0);
+	memcpy(t, m + off, n > 0 ? n : 0);
 	t[n > 0 ? n : 0] = 0;
 	ww = max(40, min(ww, SW - 4));
 	hh = max(20, min(hh, SH - MBH - TOP - 4));
@@ -18698,26 +18831,70 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	}
 	a->c = c;
 	a->id = id;
-	a->dirty = R(0, 0, 0, 0);
+	a->ndirty = 0;
 	w->data = a;
 	c->opened = 1;
 	if (app_icon(c->name) >= 0)	/* (its own, minimized) */
 		w->icon = app_icon(c->name);
-	w->flags = WF_KEYS | (fld(m, 2) & NPF_GROW ? (fld(m, 2) & NPF_OWN_GROW ? WF_OWNGROW : WF_GROW) : 0) |
-		   (fld(m, 2) & NPF_ASK_CLOSE ? WF_ASKCLOSE : 0);
+	w->flags = WF_KEYS | (fl & NPF_GROW ? (fl & NPF_OWN_GROW ? WF_OWNGROW : WF_GROW) : 0) |
+		   (fl & NPF_ASK_CLOSE ? WF_ASKCLOSE : 0);
 	w->minw = 60;
 	w->minh = 30;
-	a->direct = (fld(m, 2) & NPF_DIRECT) && (fld(m, 2) & NPF_REDRAWS);
-	a->noptr = (fld(m, 2) & NPF_NOPTR) != 0;	/* (no pointer: it may capture the mouse) */
-	a->moves = (fld(m, 2) & NPF_MOVES) != 0;
+	a->direct = (fl & NPF_DIRECT) && (fl & NPF_REDRAWS);
+	a->noptr = (fl & NPF_NOPTR) != 0;	/* (no pointer: it may capture the mouse) */
+	a->moves = (fl & NPF_MOVES) != 0;
 	a->mlx = a->mly = -32768;
-	if (!(fld(m, 2) & NPF_REDRAWS) && aw_pic(w) < 0) {
+	if (!(fl & NPF_REDRAWS) && aw_pic(w) < 0) {
 		free(a);
 		free(w);
 		return;
 	}
-	center_new(w);
+	if (with_pos && rx != NP_POS_AUTO && ry != NP_POS_AUTO) {
+		w->x = clamp_win_x(rx, w->w);
+		w->y = clamp_win_y(ry, w->h);
+	} else
+		center_new(w);
 	win_add(w);
+	aw_send_bounds(w);
+}
+
+static void aw_set_bounds(struct win *w, int rx, int ry, int rw, int rh)
+{
+	int nw = rw > 0 ? max(w->minw, min(rw, SW - 4)) : w->w;
+	int nh = rh > 0 ? max(w->minh, min(rh, SH - MBH - TOP - 4)) : w->h;
+	int nx = rx != NP_POS_AUTO ? clamp_win_x(rx, nw) : clamp_win_x(w->x, nw);
+	int ny = ry != NP_POS_AUTO ? clamp_win_y(ry, nh) : clamp_win_y(w->y, nh);
+
+	if (w->tile) {
+		w->x = nx;
+		w->y = ny;
+		if (nw != w->w || nh != w->h) {
+			w->w = nw;
+			w->h = nh;
+			aw_resized(w);
+		} else
+			aw_send_bounds(w);
+		return;
+	}
+	if (nw != w->w || nh != w->h) {
+		struct rect was = w_outer(w), now;
+
+		w->zoomed = 0;
+		w->side = 0;
+		w->x = nx;
+		w->y = ny;
+		w->w = nw;
+		w->h = nh;
+		now = w_outer(w);
+		aw_resized(w);
+		repaint(now);
+		repaint_minus(was, now);
+	} else if (nx != w->x || ny != w->y) {
+		w->zoomed = 0;
+		w->side = 0;
+		move_window(w, nx, ny);
+	} else
+		aw_send_bounds(w);
 }
 
 /*
@@ -18862,6 +19039,28 @@ static int aw_visible(struct win *w, struct rect *out, int lim)
 
 static struct win *drawing_for;		/* (its own commands: its lease kept) */
 
+static void aw_dirty_add(struct awin *a, struct rect ch)
+{
+	int i;
+
+	if (r_empty(ch))
+		return;
+	for (i = 0; i < a->ndirty; i++) {
+		struct rect d = a->dirty[i];
+		if (ch.x0 <= d.x1 && ch.x1 >= d.x0 && ch.y0 <= d.y1 && ch.y1 >= d.y0) {
+			a->dirty[i] = R(min(d.x0, ch.x0), min(d.y0, ch.y0),
+					max(d.x1, ch.x1), max(d.y1, ch.y1));
+			return;
+		}
+	}
+	if (a->ndirty < AW_NDIRTY) {
+		a->dirty[a->ndirty++] = ch;
+		return;
+	}
+	a->dirty[0] = R(min(a->dirty[0].x0, ch.x0), min(a->dirty[0].y0, ch.y0),
+			max(a->dirty[0].x1, ch.x1), max(a->dirty[0].y1, ch.y1));
+}
+
 /* one command: into the window's picture (shown later, dirty), or (no
  * picture: NUG_REDRAWS) onto the screen, into each part that shows */
 static void aw_cmd(struct win *w, int op, const u8 *m, int len)
@@ -18874,24 +19073,17 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 
 	if (!a->pic) {
 		n = quiet() ? -1 : aw_visible(w, part, 16);
-#ifndef APPDISK	/* (the shell disk: no app of several windows, the whole asked for) */
-		if (n < 0 || (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w))))) {
-#else
 		if (n < 0) {
-#endif
 			/* (a menu, a window being moved: drawn again later, by the app) */
 			aw_expose(a, R(0, 0, w->w, w->h));
 			return;
 		}
-#ifdef APPDISK
 		if (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w)))) {
 			/*
 			 * Partly covered: each part that shows scrolled in itself,
 			 * and the strip at its edge that should have come from
 			 * outside it (from under the window over it) drawn again by
 			 * the app; an expose already asked for moved with the rest.
-			 * (The whole window asked for, as it was: an app's window
-			 * under another of its own drawn again for every line.)
 			 */
 			int dx = fld(m, 4) & ~7, dy = fld(m, 5);
 			struct rect sr = R(fld(m, 0) + w->x, fld(m, 1) + w->y, fld(m, 2) + w->x,
@@ -18925,7 +19117,6 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 			clip = oc;
 			return;
 		}
-#endif
 		drawing_for = w;
 		for (i = 0; i < n; i++) {
 			clip = part[i];
@@ -18949,8 +19140,18 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 	clip = oc;
 	if (r_empty(ch))
 		return;
-	a->dirty = r_empty(a->dirty) ? ch : R(min(a->dirty.x0, ch.x0), min(a->dirty.y0, ch.y0),
-					       max(a->dirty.x1, ch.x1), max(a->dirty.y1, ch.y1));
+	/* Fast path for buffered NP_SCROLL: when the window is front & unobscured
+	 * and has no pending dirty pixels, scroll scr_fb directly in sync with
+	 * a->pic instead of re-blitting the whole scrolled rect through band_buf. */
+	if (op == NP_SCROLL && !quiet() && !w->tile && !a->ndirty &&
+	    aw_visible(w, part, 16) == 1 && r_eq(part[0], w_content(w))) {
+		clip = part[0];
+		ptr_hide_r(part[0]);
+		aw_do(w, op, m, len, w->x, w->y);
+		clip = oc;
+		return;
+	}
+	aw_dirty_add(a, ch);
 }
 
 static void app_ended(struct appc *c, int st);
@@ -19310,7 +19511,7 @@ again:
 	m = (u8 *)c->buf;
 	if (n <= 0) {
 		if (n < 0 && errno == EAGAIN)
-			return;
+			goto flush;
 		app_gone(c);
 		return;
 	}
@@ -19361,7 +19562,15 @@ again:
 		w = aw_find(c, m[3]);
 		switch (m[2]) {
 		case NP_OPEN:
-			aw_open(c, m[3], m, len);
+			aw_open(c, m[3], m, len, 0);
+			break;
+		case NP_OPEN_AT:
+			if (len >= 14)
+				aw_open(c, m[3], m, len, 1);
+			break;
+		case NP_BOUNDS:
+			if (w && len >= 12)
+				aw_set_bounds(w, fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
 			break;
 		case NP_TITLE:
 			if (w) {
@@ -19549,19 +19758,22 @@ again:
 	 * a read at a time, the scroll was seen before its rows, and the area
 	 * put on the screen eight times).
 	 */
-	if (more < 16 && fd_ready(c->in)) {
+	if (more < 16) {
 		more++;
 		goto again;
 	}
+flush:
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
 			struct win *w = wins[i];
 			struct awin *a = w->data;
+			int k;
 
-			if (!r_empty(a->dirty) && !w->tile)
-				repaint(R(w->x + a->dirty.x0, w->y + a->dirty.y0, w->x + a->dirty.x1,
-					  w->y + a->dirty.y1));
-			a->dirty = R(0, 0, 0, 0);
+			if (!w->tile)
+				for (k = 0; k < a->ndirty; k++)
+					repaint(R(w->x + a->dirty[k].x0, w->y + a->dirty[k].y0,
+						  w->x + a->dirty[k].x1, w->y + a->dirty[k].y1));
+			a->ndirty = 0;
 		}
 }
 
@@ -20225,7 +20437,7 @@ static int in_sub(int x, int y) { return 0; }
  * the same -- its items, where it is -- only put back on the screen.
  * (Only its rows' bytes are kept: a few KB a menu, on the heap.)
  */
-#define MENU_PICS	10
+#define MENU_PICS	4
 static struct menu_pic {
 	unsigned sig;
 	struct rect r;
@@ -21885,12 +22097,20 @@ int main(int argc, char **argv)
 			if (wins[i]->ops == &term_ops)
 				term_flush(wins[i]);
 		{
-			pid_t p;
-			int st;
+			static long long house_ms;
+			if (loop_ms - house_ms >= 100 || n == 0) {
+				pid_t p;
+				int st;
 
-			while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
-				job_reaped(p, st);
-				app_reaped(p, st);
+				house_ms = loop_ms;
+				while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
+					job_reaped(p, st);
+					app_reaped(p, st);
+				}
+				clock_tick();
+#ifdef EDITOR
+				tray_check();
+#endif
 			}
 		}
 		for (i = 0; i < nwins; i++)
@@ -21900,12 +22120,8 @@ int main(int argc, char **argv)
 #ifdef FINDER
 		ren_tick();
 #endif
-		clock_tick();
 #ifdef MACDISK
 		floppy_tick();
-#endif
-#ifdef EDITOR
-		tray_check();
 #endif
 		leases_check();
 #ifdef FINDER
@@ -21950,8 +22166,10 @@ int main(int argc, char **argv)
 	restore();
 	unlink("/tmp/.nugdesk");
 #ifdef MACPLUS
+#if defined(MACPLUS) && !defined(NO_FLOPPIES)
 	if (after_quit)		/* (Close Desktop, in NuggetInstall) */
 		execl("/bin/sh", "sh", "-c", after_quit, (char *)0);
+#endif
 #endif
 	return 0;
 }

@@ -70,7 +70,13 @@ enum {
 	NP_RESTART,	/* how: the machine restarted, as the Special menu's (an
 			 * app's own button); how 1, into the hard disk's second
 			 * system (DOOM: "Boot into DOOM") -- not there, an alert */
+	NP_OPEN_AT,	/* x y w h flags, title: open a window at (x, y); x or y
+			 * == NP_POS_AUTO lets the desktop place it */
+	NP_BOUNDS,	/* x y w h: move and/or resize a window (NP_POS_AUTO keeps
+			 * current x/y; <= 0 keeps current w/h) */
 };
+
+#define NP_POS_AUTO	(-32768)
 
 /*
  * NP_MENUS: a menu is NPM_MENU, a length and its title; then its items,
@@ -121,6 +127,8 @@ enum {
 			 * window not in front or not leased any more) */
 	NE_FULL,	/* on: 1, the screen is the app's (NP_FULL); 0, not
 			 * (refused, or given back) */
+	NE_BOUNDS,	/* x y w h: the window's content position and size on screen
+			 * (sent on open, move, resize, maximize, tile) */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */

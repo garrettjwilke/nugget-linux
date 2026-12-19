@@ -64,7 +64,10 @@ enum {
 	NUG_MOVE,	/* (NUG_MOVES) the pointer moved, the button up: x, y */
 	NUG_MENU,	/* an item of your menus chosen: x its id (win: your window
 			 * in front) */
+	NUG_BOUNDS,	/* window content geometry changed: x, y = pos, x1 = w, y1 = h */
 };
+
+#define NUG_POS_AUTO	(-32768)
 
 struct nug_event {
 	int type, win;
@@ -80,6 +83,12 @@ int nug_init(void);		/* 0, or -1: not started by the desktop */
 int nug_fd(void);		/* readable when an event's waiting (select) */
 
 int nug_window(int w, int h, int flags, const char *title);	/* its number, or -1 */
+int nug_window_at(int x, int y, int w, int h, int flags, const char *title);
+void nug_set_bounds(int win, int x, int y, int w, int h);
+int nug_win_x(int win);
+int nug_win_y(int win);
+int nug_win_w(int win);
+int nug_win_h(int win);
 void nug_title(int win, const char *title);
 void nug_close(int win);
 void nug_min_size(int win, int w, int h);	/* (NUG_GROW) the smallest it may be made */
