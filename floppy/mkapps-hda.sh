@@ -70,6 +70,12 @@ WS="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$WS/nugbook/NugBook" ] && cp -f "$WS/nugbook/NugBook" "$MNT/NugBook"
 [ -f "$WS/nugsurf/nugsurf" ] && cp -f "$WS/nugsurf/nugsurf" "$MNT/NugSurf"
 
+# Built-in nugdesk applets as lightweight stubs so they appear in /apps,
+# can be moved into folders, renamed, or hidden in App Manager
+for b in Eyes NugEdit NugMon NugTerm; do
+	printf 'NUGBUILTIN:%s\n' "$b" > "$MNT/$b"
+done
+
 # Pre-configured index file so nugdesk loads the Apps menu in a single sector read
 (
 	cd "$MNT"

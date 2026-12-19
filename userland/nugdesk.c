@@ -2323,7 +2323,7 @@ static int drag_hl(void);
 #else
 #define NMENUS		4
 #endif
-enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
+enum { A_NONE, A_ABOUT, A_SETTINGS, A_APPMGR, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
        A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM };
 
@@ -2332,6 +2332,8 @@ static void sdk_scan(void);
 static void sdk_run(int i);
 #ifdef NO_HFS
 static void sdk_wait_done(void);
+static void apps_rebuild_index(void);
+static void app_mgr_open(void);
 #endif
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
@@ -2365,6 +2367,7 @@ static const char *const pf_dirs[2] = { "Applications", "Games" };
 #define NSDK_DIRS	12
 static char sdk_names[NSDK][32];
 static signed char sdk_cat[NSDK];	/* -1: top-level /apps; >=0: index in sdk_dirs */
+static u8 sdk_hidden[NSDK];		/* 1: hidden from Apps menu (still in /apps Finder) */
 static char sdk_dirs[NSDK_DIRS][32];
 static int nsdk, nsdk_dirs;
 #else
@@ -2609,6 +2612,9 @@ static void build_menu_desk(int which)
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
+#ifdef NO_HFS
+		add_mitem("App Manager...", A_APPMGR, 0, dicons[APPS_VOL].state == VS_UNIX);
+#endif
 		add_mitem("", A_NONE, 0, 0);
 #ifdef FINDER
 		add_mitem("Empty Trash...", A_EMPTY, 0, trash_full());
@@ -2637,18 +2643,23 @@ static void build_menu_desk(int which)
 				m++;
 			}
 #elif defined(NO_HFS)
-		/* Dynamic /apps menu: built-ins + top-level /apps files + any
-		 * non-empty subdirectories inside /apps as submenus. */
+		/* Apps menu driven by /apps/.apps.idx when /apps is mounted
+		 * (including NUGBUILTIN: stubs for Eyes, NugEdit, NugMon, NugTerm);
+		 * fall back to built-in apps[] if /apps isn't mounted. */
 		struct appent l[NAPPS + NSDK + NSDK_DIRS], t;
 		int j, m = 0, has[NSDK_DIRS];
 
 		memset(has, 0, sizeof(has));
-		for (i = 0; i < NAPPS && m < (int)(sizeof(l) / sizeof(l[0])); i++) {
-			l[m].name = apps[i].name, l[m].action = A_APP, l[m].arg = i, l[m].cat = -1;
-			m++;
-		}
 		sdk_scan();
+		if (dicons[APPS_VOL].state != VS_UNIX || nsdk == 0) {
+			for (i = 0; i < NAPPS && m < (int)(sizeof(l) / sizeof(l[0])); i++) {
+				l[m].name = apps[i].name, l[m].action = A_APP, l[m].arg = i, l[m].cat = -1;
+				m++;
+			}
+		}
 		for (i = 0; i < nsdk && m < (int)(sizeof(l) / sizeof(l[0])); i++) {
+			if (sdk_hidden[i])
+				continue;
 			if (sdk_cat[i] < 0) {
 				l[m].name = sdk_names[i], l[m].action = A_SDK, l[m].arg = i, l[m].cat = -1;
 				m++;
@@ -6227,6 +6238,23 @@ static void short_open(int i)
 }
 #endif
 
+static const struct app *builtin_stub(const char *path)
+{
+	char b[48], *e;
+	int fd = open(path, O_RDONLY), n;
+
+	if (fd < 0)
+		return NULL;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	if (n <= 11 || memcmp(b, "NUGBUILTIN:", 11))
+		return NULL;
+	b[n] = 0;
+	if ((e = strpbrk(b + 11, "\r\n")))
+		*e = 0;
+	return builtin(b + 11);
+}
+
 static void open_fi(struct folder *f, struct item *it)
 {
 	const struct app *a;
@@ -6238,7 +6266,7 @@ static void open_fi(struct folder *f, struct item *it)
 	else if (is_mac(f->vol))
 		mac_open_file(f, it);
 	else if (it->kind == K_APP) {
-		if ((a = builtin(it->name)))
+		if ((a = builtin_stub(full)) || (a = builtin(it->name)))
 			a->run();
 		else if (is_nugdesk(full)) {	/* (another of us: never) */
 			char m[80];
@@ -8221,6 +8249,9 @@ static void loc_of(int vol, const char *path, char *out)
 static int writable(int vol)
 {
 	return vol == 1 || (vol == HOME_VOL && dicons[HOME_VOL].state == VS_UNIX) ||
+#ifdef NO_HFS
+	       (vol == APPS_VOL && dicons[APPS_VOL].state == VS_UNIX) ||
+#endif
 	       (is_mac(vol) && dicons[vol].state == VS_HFS && !dicons[vol].locked);
 }
 
@@ -8550,6 +8581,10 @@ static void after_change(int vol, int vol2)
 	struct rect bb = R(SW, SH, 0, 0);
 	int i;
 
+#ifdef NO_HFS
+	if (vol == APPS_VOL || vol2 == APPS_VOL)
+		apps_rebuild_index();
+#endif
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->ops == &folder_ops) {
 			struct folder *f = wins[i]->data;
@@ -8604,10 +8639,29 @@ static void copied(const char *a, int ctx)
 }
 static void moved(const char *a, int ctx) { drop_end(ok(a), "moved"); }
 
+#ifdef NO_HFS
+static int apps_op_ok;
+static void do_op(void);
+static void apps_do_op_ok(int yes)
+{
+	if (!yes)
+		return;
+	apps_op_ok = 1;
+	do_op();
+	apps_op_ok = 0;
+}
+#endif
+
 static void do_op(void)
 {
 	char lf[190], lt[210], m[60];
 
+#ifdef NO_HFS
+	if (!apps_op_ok && (dp.fvol == APPS_VOL || dp.tvol == APPS_VOL)) {
+		alert("Changing Apps will rebuild\nthe Apps menu index.", "Cancel", "Accept", apps_do_op_ok);
+		return;
+	}
+#endif
 	loc_of(dp.fvol, dp.from, lf);
 	loc_of(dp.tvol, dp.to, lt);
 	if (dp.fvol == dp.tvol) {		/* within a disk: moved */
@@ -8933,6 +8987,18 @@ static void trashed_unix(int ok_, int vol)
 
 static int rm_tree(const char *path, int depth);
 
+#ifdef NO_HFS
+static void to_trash(void);
+static void apps_trash_ok(int yes)
+{
+	if (!yes)
+		return;
+	apps_op_ok = 1;
+	to_trash();
+	apps_op_ok = 0;
+}
+#endif
+
 /* dp's file to its disk's Trash (one of the same name there before it: out) */
 static void to_trash(void)
 {
@@ -8945,6 +9011,12 @@ static void to_trash(void)
 		alert("That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
 		return;
 	}
+#ifdef NO_HFS
+	if (!apps_op_ok && dp.fvol == APPS_VOL) {
+		alert("Deleting from Apps will rebuild\nthe Apps menu index.", "Cancel", "Accept", apps_trash_ok);
+		return;
+	}
+#endif
 #ifdef APPDISK
 	{				/* (the ProFile's folders the desktop needs) */
 		char *c = strchr(dp.from, ':');
@@ -9701,6 +9773,18 @@ static void ren_vol_done(const char *a, int ctx);
 static void ren_file_done(const char *a, int vol);
 
 /* the typing over: the name taken (keep), or not */
+#ifdef NO_HFS
+static char apps_ren_from[180], apps_ren_to[180];
+static void apps_ren_ok(int yes)
+{
+	if (!yes)
+		return;
+	if (rename(apps_ren_from, apps_ren_to) < 0)
+		alert("It couldn't be renamed.", "OK", NULL, NULL);
+	after_change(APPS_VOL, APPS_VOL);
+}
+#endif
+
 static void ren_end(int keep)
 {
 	char name[32];
@@ -9743,6 +9827,14 @@ static void ren_end(int keep)
 		}
 		if (lstat(to, &st) == 0)
 			alert("That name is taken: there's one there already.", "OK", NULL, NULL);
+#ifdef NO_HFS
+		else if (f->vol == APPS_VOL) {
+			strcpy(apps_ren_from, from);
+			strcpy(apps_ren_to, to);
+			alert("Renaming in Apps will rebuild\nthe Apps menu index.", "Cancel", "Accept", apps_ren_ok);
+			return;
+		}
+#endif
 		else if (rename(from, to) < 0)
 			alert("It couldn't be renamed.", "OK", NULL, NULL);
 		after_change(f->vol, f->vol);
@@ -19824,16 +19916,6 @@ static void capture_msg(struct appc *c, struct win *w, int on, int x, int y)
 static void app_read_(struct appc *c);
 
 /*
- * An app's batch of drawing, wholly in a few rows (a field typed in, a
- * display, a line): drawn in the band (repaint's) and put on the screen
- * in one go, not command by command -- a fill and then its text showed
- * the fill alone, a flash at each key. Its rows on the screen, or an
- * empty rect: drawn as it comes (a scroll, a window opened, anything but
- * fills, frames, text and bitmaps of windows drawn on the screen).
- */
-static struct rect batch_rows(struct appc *c, int p)
-{
-	struct rect bb = R(0, 0, 0, 0), none = R(0, 0, 0, 0);
 	int k = 0;
 
 	while (c->n - p >= 4) {
@@ -19876,14 +19958,6 @@ static void app_read(struct appc *c)
 	c->reading--;
 }
 
-/* more to read on fd, now */
-static int fd_ready(int fd)
-{
-	struct pollfd q = { fd, POLLIN, 0 };
-
-	return poll(&q, 1, 0) > 0 && (q.revents & POLLIN);
-}
-
 static void app_read_(struct appc *c)
 {
 	int n, i, p, more = 0;
@@ -19901,6 +19975,10 @@ again:
 	}
 	c->n += n;
 	bb = R(0, 0, 0, 0);
+	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE &&
+	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE))))
+		bb = batch_rows(c, 0);
+	if (!r_empty(bb)) {
 		int y, bx0 = bb.x0 >> 3, bx1 = (bb.x1 + 7) >> 3;
 
 		ptr_hide_r(bb);
@@ -20468,6 +20546,156 @@ static int sdk_dir_idx(const char *dir)
 	return nsdk_dirs++;
 }
 
+static struct win *am_win;
+
+static void am_refresh(void);
+
+static void apps_write_index(void)
+{
+	int fd, i;
+	char line[80];
+
+	fd = open("/apps/.apps.idx", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return;
+	for (i = 0; i < nsdk; i++) {
+		line[0] = 0;
+		if (sdk_hidden[i])
+			strcat(line, "-");
+		if (sdk_cat[i] >= 0 && sdk_cat[i] < nsdk_dirs)
+			cat(line, sizeof(line), sdk_dirs[(int)sdk_cat[i]], "/", sdk_names[i], "\n", (char *)0);
+		else
+			cat(line, sizeof(line), sdk_names[i], "\n", (char *)0);
+		write(fd, line, strlen(line));
+	}
+	close(fd);
+}
+
+static void apps_scan_fs(void)
+{
+	DIR *d = opendir("/apps");
+	struct dirent *de;
+	char p[128];
+	struct stat st;
+
+	nsdk = 0;
+	nsdk_dirs = 0;
+	if (!d)
+		return;
+	while ((de = readdir(d))) {
+		if (de->d_name[0] == '.' || strlen(de->d_name) > 31)
+			continue;
+		strcpy(p, "/apps/");
+		strcat(p, de->d_name);
+		if (lstat(p, &st) < 0)
+			continue;
+		if (S_ISDIR(st.st_mode)) {
+			DIR *sd;
+			struct dirent *sde;
+			int ci = sdk_dir_idx(de->d_name);
+
+			if (ci < 0)
+				continue;
+			if ((sd = opendir(p))) {
+				while ((sde = readdir(sd)) && nsdk < NSDK) {
+					char sp[160];
+					struct stat sst;
+
+					if (sde->d_name[0] == '.' || strlen(sde->d_name) > 31)
+						continue;
+					sp[0] = 0;
+					cat(sp, sizeof(sp), p, "/", sde->d_name, (char *)0);
+					if (lstat(sp, &sst) < 0 || !S_ISREG(sst.st_mode))
+						continue;
+					strcpy(sdk_names[nsdk], sde->d_name);
+					sdk_cat[nsdk] = ci;
+					sdk_hidden[nsdk++] = 0;
+				}
+				closedir(sd);
+			}
+		} else if (S_ISREG(st.st_mode) && nsdk < NSDK) {
+			strcpy(sdk_names[nsdk], de->d_name);
+			sdk_cat[nsdk] = -1;
+			sdk_hidden[nsdk++] = 0;
+		}
+	}
+	closedir(d);
+	/* sort alphabetically by folder/name */
+	{
+		int i, j;
+
+		for (i = 1; i < nsdk; i++)
+			for (j = i; j > 0; j--) {
+				char a[70], b[70];
+
+				a[0] = b[0] = 0;
+				if (sdk_cat[j - 1] >= 0)
+					cat(a, sizeof(a), sdk_dirs[(int)sdk_cat[j - 1]], "/", sdk_names[j - 1], (char *)0);
+				else
+					strcpy(a, sdk_names[j - 1]);
+				if (sdk_cat[j] >= 0)
+					cat(b, sizeof(b), sdk_dirs[(int)sdk_cat[j]], "/", sdk_names[j], (char *)0);
+				else
+					strcpy(b, sdk_names[j]);
+				if (strcasecmp(a, b) <= 0)
+					break;
+				{
+					char tn[32];
+					signed char tc = sdk_cat[j];
+					u8 th = sdk_hidden[j];
+
+					strcpy(tn, sdk_names[j]);
+					strcpy(sdk_names[j], sdk_names[j - 1]);
+					strcpy(sdk_names[j - 1], tn);
+					sdk_cat[j] = sdk_cat[j - 1];
+					sdk_cat[j - 1] = tc;
+					sdk_hidden[j] = sdk_hidden[j - 1];
+					sdk_hidden[j - 1] = th;
+				}
+			}
+	}
+}
+
+static void apps_rebuild_index(void)
+{
+	/* Preserve hidden flags from current table before re-scanning /apps */
+	char (*old_h)[68] = NULL;
+	int nold = 0, i, j;
+
+	if (nsdk > 0 && (old_h = malloc(nsdk * sizeof(*old_h)))) {
+		for (i = 0; i < nsdk; i++)
+			if (sdk_hidden[i]) {
+				old_h[nold][0] = 0;
+				if (sdk_cat[i] >= 0 && sdk_cat[i] < nsdk_dirs)
+					cat(old_h[nold], sizeof(old_h[0]), sdk_dirs[(int)sdk_cat[i]], "/", sdk_names[i], (char *)0);
+				else
+					strcpy(old_h[nold], sdk_names[i]);
+				nold++;
+			}
+	}
+	apps_scan_fs();
+	sdk_loaded = 1;
+	if (old_h) {
+		for (i = 0; i < nsdk; i++) {
+			char cur[68];
+
+			cur[0] = 0;
+			if (sdk_cat[i] >= 0 && sdk_cat[i] < nsdk_dirs)
+				cat(cur, sizeof(cur), sdk_dirs[(int)sdk_cat[i]], "/", sdk_names[i], (char *)0);
+			else
+				strcpy(cur, sdk_names[i]);
+			for (j = 0; j < nold; j++)
+				if (!strcmp(cur, old_h[j])) {
+					sdk_hidden[i] = 1;
+					break;
+				}
+		}
+		free(old_h);
+	}
+	apps_write_index();
+	am_refresh();
+}
+
 static void sdk_scan(void)
 {
 	int fd, n;
@@ -20490,7 +20718,7 @@ static void sdk_scan(void)
 			buf[n] = 0;
 			while (*p && nsdk < NSDK) {
 				char *sl;
-				int ci = -1;
+				int ci = -1, hid = 0;
 
 				e = strchr(p, '\n');
 				if (e)
@@ -20502,6 +20730,10 @@ static void sdk_scan(void)
 
 					if (l > 0 && p[l - 1] == '\r')
 						p[--l] = 0;
+					if (*p == '-') {
+						hid = 1;
+						p++;
+					}
 					sl = strchr(p, '/');
 					if (sl) {
 						*sl++ = 0;
@@ -20510,7 +20742,8 @@ static void sdk_scan(void)
 					}
 					if (*p && strlen(p) <= 31 && (ci >= 0 || !sl)) {
 						strcpy(sdk_names[nsdk], p);
-						sdk_cat[nsdk++] = ci;
+						sdk_cat[nsdk] = ci;
+						sdk_hidden[nsdk++] = hid;
 					}
 				}
 				p = e;
@@ -20519,58 +20752,228 @@ static void sdk_scan(void)
 		}
 	}
 
-	/* Fallback if .apps.idx is missing: one-time directory scan without
-	 * opening/seeking every binary on SCSI. */
-	{
-		DIR *d = opendir("/apps");
-		struct dirent *de;
-		char p[128];
-		struct stat st;
+	/* Fallback if .apps.idx is missing: one-time directory scan */
+	apps_scan_fs();
+}
 
-		if (!d)
-			return;
-		while ((de = readdir(d))) {
-			if (de->d_name[0] == '.' || strlen(de->d_name) > 31)
-				continue;
-			strcpy(p, "/apps/");
-			strcat(p, de->d_name);
-			if (lstat(p, &st) < 0)
-				continue;
-			if (S_ISDIR(st.st_mode)) {
-				DIR *sd;
-				struct dirent *sde;
-				int ci = sdk_dir_idx(de->d_name);
+/* ---- Built-in App Manager (show/hide apps in menu, rebuild /apps/.apps.idx) ---- */
+#define AM_W		316
+#define AM_H		214
+#define AM_LX		12
+#define AM_LY		26
+#define AM_LW		276
+#define AM_LH		126
+#define AM_ROW		14
+#define AM_ROWS		(AM_LH / AM_ROW)
+#define AM_BY		182
 
-				if (ci < 0)
-					continue;
-				if ((sd = opendir(p))) {
-					while ((sde = readdir(sd)) && nsdk < NSDK) {
-						char sp[160];
-						struct stat sst;
+struct appmgr {
+	int sel, top;
+	char msg[48];
+};
 
-						if (sde->d_name[0] == '.' || strlen(sde->d_name) > 31)
-							continue;
-						sp[0] = 0;
-						cat(sp, sizeof(sp), p, "/", sde->d_name, (char *)0);
-						if (lstat(sp, &sst) < 0 || !S_ISREG(sst.st_mode))
-							continue;
-						strcpy(sdk_names[nsdk], sde->d_name);
-						sdk_cat[nsdk++] = ci;
-					}
-					closedir(sd);
-				}
-			} else if (S_ISREG(st.st_mode) && nsdk < NSDK) {
-				strcpy(sdk_names[nsdk], de->d_name);
-				sdk_cat[nsdk++] = -1;
-			}
+static void am_label(int i, char *out, int outsz)
+{
+	out[0] = 0;
+	cat(out, outsz, sdk_hidden[i] ? "[ ] " : "[x] ", (char *)0);
+	if (sdk_cat[i] >= 0 && sdk_cat[i] < nsdk_dirs)
+		cat(out, outsz, sdk_dirs[(int)sdk_cat[i]], "/", sdk_names[i], (char *)0);
+	else
+		cat(out, outsz, sdk_names[i], (char *)0);
+}
+
+static void am_btn(int x0, int y0, int x, int w, const char *t)
+{
+	fill(x0 + x, y0 + AM_BY, x0 + x + w, y0 + AM_BY + 20, WHITE);
+	rect(x0 + x, y0 + AM_BY, w, 20, BLACK);
+	text(x0 + x + (w - str_w(t)) / 2, y0 + AM_BY + (20 - font_h) / 2, t, BLACK);
+}
+
+static void am_draw(struct win *w, struct rect r)
+{
+	struct appmgr *m = w->data;
+	int x0 = w->x, y0 = w->y, i;
+	int sbx = x0 + AM_LX + AM_LW;
+
+	(void)r;
+	fill(x0, y0, x0 + w->w, y0 + w->h, WHITE);
+	text(x0 + AM_LX, y0 + 8, "Apps Menu Visibility ([x] = shown):", BLACK);
+	rect(x0 + AM_LX, y0 + AM_LY, AM_LW + SBW, AM_LH, BLACK);
+	for (i = 0; i < AM_ROWS && m->top + i < nsdk; i++) {
+		int k = m->top + i, y = y0 + AM_LY + 1 + i * AM_ROW;
+		char lab[76];
+
+		am_label(k, lab, sizeof(lab));
+		if (k == m->sel) {
+			fill(x0 + AM_LX + 1, y, sbx, y + AM_ROW, BLACK);
+			text(x0 + AM_LX + 5, y + (AM_ROW - font_h) / 2, lab, WHITE);
+		} else {
+			text(x0 + AM_LX + 5, y + (AM_ROW - font_h) / 2, lab, BLACK);
 		}
-		closedir(d);
 	}
+	/* simple scrollbar */
+	fill(sbx, y0 + AM_LY + 1, sbx + 1, y0 + AM_LY + AM_LH - 1, BLACK);
+	fill(sbx + 1, y0 + AM_LY + 1, sbx + SBW - 1, y0 + AM_LY + AM_LH - 1, GRAY);
+	fill(sbx + 1, y0 + AM_LY + 1, sbx + SBW - 1, y0 + AM_LY + SBW, WHITE);
+	fill(sbx + 1, y0 + AM_LY + AM_LH - SBW, sbx + SBW - 1, y0 + AM_LY + AM_LH - 1, WHITE);
+	fill(sbx + 1, y0 + AM_LY + SBW, sbx + SBW - 1, y0 + AM_LY + SBW + 1, BLACK);
+	fill(sbx + 1, y0 + AM_LY + AM_LH - SBW - 1, sbx + SBW - 1, y0 + AM_LY + AM_LH - SBW, BLACK);
+	text(sbx + 4, y0 + AM_LY + 2, "^", BLACK);
+	text(sbx + 4, y0 + AM_LY + AM_LH - SBW + 2, "v", BLACK);
+	if (nsdk > AM_ROWS) {
+		int track = AM_LH - 2 * SBW - 16;
+		int ty = y0 + AM_LY + SBW + (track > 0 ? track * m->top / (nsdk - AM_ROWS) : 0);
+
+		fill(sbx + 2, ty, sbx + SBW - 2, ty + 14, WHITE);
+		rect(sbx + 2, ty, SBW - 4, 14, BLACK);
+	}
+	text(x0 + AM_LX, y0 + AM_LY + AM_LH + 8, m->msg, BLACK);
+	am_btn(x0, y0, 12, 92, (m->sel >= 0 && m->sel < nsdk && sdk_hidden[m->sel]) ? "Show in Menu" : "Hide in Menu");
+	am_btn(x0, y0, 112, 102, "Rebuild Index");
+	am_btn(x0, y0, 222, 82, "Open /apps");
+}
+
+static void am_toggle(struct win *w)
+{
+	struct appmgr *m = w->data;
+
+	if (m->sel < 0 || m->sel >= nsdk)
+		return;
+	sdk_hidden[m->sel] = !sdk_hidden[m->sel];
+	apps_write_index();
+	m->msg[0] = 0;
+	cat(m->msg, sizeof(m->msg), sdk_names[m->sel],
+	    sdk_hidden[m->sel] ? " hidden from menu." : " shown in menu.", (char *)0);
+	win_redraw(w);
+}
+
+static void am_click(struct win *w, int x, int y, int dbl)
+{
+	struct appmgr *m = w->data;
+
+	if (x >= AM_LX && x < AM_LX + AM_LW && y >= AM_LY && y < AM_LY + AM_LH) {
+		int k = m->top + (y - AM_LY - 1) / AM_ROW;
+
+		if (k >= 0 && k < nsdk) {
+			m->sel = k;
+			if (dbl || x < AM_LX + 24)
+				am_toggle(w);
+			else
+				win_redraw(w);
+		}
+		return;
+	}
+	if (x >= AM_LX + AM_LW && x < AM_LX + AM_LW + SBW && y >= AM_LY && y < AM_LY + AM_LH) {
+		if (y < AM_LY + SBW && m->top > 0)
+			m->top--;
+		else if (y >= AM_LY + AM_LH - SBW && m->top < nsdk - AM_ROWS)
+			m->top++;
+		else if (y < AM_LY + AM_LH / 2)
+			m->top = max(0, m->top - AM_ROWS);
+		else if (nsdk > AM_ROWS)
+			m->top = min(nsdk - AM_ROWS, m->top + AM_ROWS);
+		win_redraw(w);
+		return;
+	}
+	if (y >= AM_BY && y < AM_BY + 20) {
+		if (x >= 12 && x < 104)
+			am_toggle(w);
+		else if (x >= 112 && x < 214) {
+			char nbuf[12];
+
+			apps_rebuild_index();
+			put_num(nbuf, nsdk, 0)[0] = 0;
+			m->msg[0] = 0;
+			cat(m->msg, sizeof(m->msg), "Index rebuilt (", nbuf, " apps).", (char *)0);
+			win_redraw(w);
+		} else if (x >= 222 && x < 304) {
+			if (dicons[APPS_VOL].state == VS_UNIX)
+				folder_open(APPS_VOL, "/apps", "Apps");
+		}
+	}
+}
+
+static void am_key(struct win *w, const char *s, int n)
+{
+	struct appmgr *m = w->data;
+
+	if (n >= 3 && s[0] == 27 && s[1] == '[') {
+		if (s[2] == 'A' && m->sel > 0) {
+			m->sel--;
+			if (m->sel < m->top)
+				m->top = m->sel;
+			win_redraw(w);
+		} else if (s[2] == 'B' && m->sel + 1 < nsdk) {
+			m->sel++;
+			if (m->sel >= m->top + AM_ROWS)
+				m->top = m->sel - AM_ROWS + 1;
+			win_redraw(w);
+		}
+		return;
+	}
+	if (n >= 1 && (s[0] == ' ' || s[0] == '\r' || s[0] == '\n'))
+		am_toggle(w);
+	else if (n >= 1 && s[0] == 'W' - '@')
+		win_close(w);
+}
+
+static void am_close(struct win *w)
+{
+	free(w->data);
+	am_win = NULL;
+}
+
+static const struct win_ops am_ops = {
+	.draw = am_draw, .key = am_key, .close = am_close, .click = am_click,
+	.app = "App Manager"
+};
+
+static void am_refresh(void)
+{
+	if (am_win) {
+		struct appmgr *m = am_win->data;
+
+		if (m->sel >= nsdk)
+			m->sel = nsdk - 1;
+		if (m->top > max(0, nsdk - AM_ROWS))
+			m->top = max(0, nsdk - AM_ROWS);
+		win_redraw(am_win);
+	}
+}
+
+static void app_mgr_open(void)
+{
+	struct win *w;
+	struct appmgr *m;
+
+	if (am_win) {
+		if (am_win->tile)
+			restore_tile(am_win);
+		else
+			win_raise(am_win);
+		return;
+	}
+	sdk_scan();
+	w = new_win(AM_W, AM_H, "App Manager", &am_ops);
+	m = calloc(1, sizeof(*m));
+	if (!w || !m) {
+		free(w);
+		free(m);
+		return;
+	}
+	w->data = m;
+	w->flags = WF_KEYS;
+	m->sel = nsdk > 0 ? 0 : -1;
+	strcpy(m->msg, "Click checkbox or button to toggle.");
+	center_new(w);
+	am_win = w;
+	win_add(w);
 }
 
 static void sdk_run(int i)
 {
 	char p[128], m[60];
+	const struct app *a;
 
 	if (i < 0 || i >= nsdk)
 		return;
@@ -20579,6 +20982,10 @@ static void sdk_run(int i)
 		cat(p, sizeof(p), "/apps/", sdk_dirs[(int)sdk_cat[i]], "/", sdk_names[i], (char *)0);
 	else
 		cat(p, sizeof(p), "/apps/", sdk_names[i], (char *)0);
+	if ((a = builtin_stub(p))) {
+		a->run();
+		return;
+	}
 	sdk_wait_done();
 	m[0] = 0;
 	cat(m, sizeof(m), "Opening ", sdk_names[i], "...", (char *)0);
@@ -20890,7 +21297,7 @@ static void open_sub(int item)
 	if (!(subitems = malloc(NSDK * sizeof(*subitems))))
 		return;
 	for (i = 0; i < nsdk && sub_n < NSDK; i++)
-		if (sdk_cat[i] == mitems[item].arg) {
+		if (!sdk_hidden[i] && sdk_cat[i] == mitems[item].arg) {
 			struct mitem *m = &subitems[sub_n++];
 
 			memset(m, 0, sizeof(*m));
@@ -21478,6 +21885,11 @@ static void do_mitem(int i)
 	case A_SETTINGS:
 		settings_open();
 		break;
+#ifdef NO_HFS
+	case A_APPMGR:
+		app_mgr_open();
+		break;
+#endif
 	case A_RESTART:
 		alert("Restart the " MACHINE "?", "Cancel", "Restart", restart_ok);
 		break;
