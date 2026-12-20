@@ -160,5 +160,6 @@ enum {
 #define NPF_NOPTR	64	/* leased, no pointer over it at all */
 #define NPF_MAXIMIZED	128	/* (with NPF_GROW) open maximized; x,y,w,h are restore bounds */
 #define NPF_MAX_NOTITLE	256	/* (with NPF_GROW) when maximized, fill below menu bar with no titlebar */
+#define NPF_MULTI	512	/* allow more than one instance of the app */
 
 #endif

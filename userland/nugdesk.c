@@ -2489,6 +2489,7 @@ static void app_mgr_open(void);
 #endif
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
+static int app_activate_name(const char *name);
 static const char *app_arg;		/* (app_launch: an argument for it, once) */
 #ifdef APPDISK
 static void edit_text(const char *doc, int unix_, const char *title);
@@ -2574,6 +2575,7 @@ static int under_bx, under_bw;	/* its bytes: from, how many */
 static void new_terminal(void);
 static void nugmon(void);
 static void about(void);
+static const struct win_ops term_ops;
 #if defined(MACPLUS) && !defined(NO_FLOPPIES)
 static void nuginstall(void);
 #ifdef FLOPPIES
@@ -2588,6 +2590,7 @@ static void settings(void);
 static const struct app {
 	const char *name;
 	void (*run)(void);
+	int multi;			/* (future: more than one allowed) */
 } apps[] = {
 #ifdef EDITOR
 #endif
@@ -3606,6 +3609,33 @@ static void restore_tile(struct win *w)
 	for (i = 0; i < nwins - 1; i++)
 		if (!wins[i]->tile)
 			repaint(w_title(wins[i]));
+}
+
+/* an app's window already open: raise it (or restore its tile) */
+static int builtin_activate(const char *name)
+{
+	int i;
+
+	for (i = nwins - 1; i >= 0; i--) {
+		struct win *w = wins[i];
+
+		if ((w->ops->app && !strcasecmp(w->ops->app, name)) ||
+		    (w->ops == &term_ops && !strcasecmp(name, "NugTerm"))) {
+			if (w->tile)
+				restore_tile(w);
+			else
+				win_raise(w);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void run_builtin_app(const struct app *a)
+{
+	if (!a->multi && builtin_activate(a->name))
+		return;
+	a->run();
 }
 
 /* r, less what's in n: drawn again (up to four pieces) */
@@ -5083,8 +5113,6 @@ static void term_resized(struct win *w)
 	ioctl(t->fd, TIOCSWINSZ, &ws);
 }
 
-static const struct win_ops term_ops;
-
 /* (a terminal seen through: moved, it's drawn again, not its pixels) */
 static int glass_win(struct win *w)
 {
@@ -5180,6 +5208,8 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 
 static void new_terminal(void)
 {
+	if (builtin_activate("NugTerm"))
+		return;
 	new_terminal_cmd(NULL, NULL);
 }
 
@@ -5597,6 +5627,8 @@ static const struct win_ops mon_ops = { mon_draw, NULL, plain_close, NULL, mon_t
 
 static void nugmon(void)
 {
+	if (builtin_activate("NugMon"))
+		return;
 #ifdef MACPLUS
 	struct win *w = new_win(MON_W, 3 + FH + GH + 4 + FH + 11 + FH + 3, "NugMon", &mon_ops);
 #else
@@ -6293,7 +6325,7 @@ static void open_fi(struct folder *f, struct item *it)
 		mac_open_file(f, it);
 	else if (it->kind == K_APP) {
 		if ((a = builtin_stub(full)) || (a = builtin(it->name)))
-			a->run();
+			run_builtin_app(a);
 		else if (is_nugdesk(full)) {	/* (another of us: never) */
 			char m[80];
 
@@ -6311,7 +6343,8 @@ static void open_fi(struct folder *f, struct item *it)
 #endif
 	else if (it->kind == K_TEXT)
 #ifdef EDITOR
-		nugedit_open(-1, full);
+		if (!builtin_activate("NugEdit"))
+			nugedit_open(-1, full);
 #elif defined(PROFILE)
 		edit_text(full, 1, it->name);
 #else
@@ -7838,6 +7871,8 @@ static void pf_run(const char *loc, const char *name, const char *arg)
 	struct stat st;
 	int i;
 
+	if (app_activate_name(name))
+		return;
 	if (run_wait)			/* (another on its way: one at a time) */
 		return;
 	/* (loc "@N..." on drive N, else the apps disk's) */
@@ -8146,7 +8181,7 @@ static void mac_open_file(struct folder *f, struct item *it)
 		const struct app *a = builtin(it->name);
 
 		if (a) {		/* (one of ours, as a disk's own) */
-			a->run();
+			run_builtin_app(a);
 			return;
 		}
 #endif
@@ -8175,7 +8210,8 @@ static void mac_open_file(struct folder *f, struct item *it)
 	loc[1] = '0' + f->vol - 2;
 	child_of(f->vol, loc + 2, f->path, it->name);
 #ifdef EDITOR
-	nugedit_open(f->vol - 2, loc + 2);
+	if (!builtin_activate("NugEdit"))
+		nugedit_open(f->vol - 2, loc + 2);
 	return;
 #endif
 #ifdef PROFILE
@@ -19072,6 +19108,7 @@ struct appc {
 	int reading;			/* (in app_read: not to be read again inside) */
 	char exe[64];			/* what it runs from */
 	unsigned caps;			/* NPC_* (NP_CAPS: it sends NP_PRESENT) */
+	int multi;			/* (NPF_MULTI: it allows several instances) */
 	int clip_win;			/* NP_CLIP's window, or 0 (none) */
 	struct rect clip;		/* NP_CLIP: drawing clipped to it (window's terms) */
 #ifdef APPDISK
@@ -20518,6 +20555,8 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 	a->c = c;
 	a->id = id;
 	a->ndirty = 0;
+	if (fl & NPF_MULTI)
+		c->multi = 1;
 	if (c->clip_win == id)
 		c->clip_win = 0;
 	w->data = a;
@@ -21730,6 +21769,46 @@ static int saver_direct_busy(void)
 	return 0;
 }
 
+/* a running app of this name: its windows brought to the front (unless
+ * it opted into NPF_MULTI / NUG_MULTI) */
+static int app_activate_name(const char *name)
+{
+	int i, j;
+
+	if (builtin_activate(name))
+		return 1;
+	for (i = 0; i < NAPPC; i++) {
+		struct appc *c = &appcs[i];
+
+		if (!c->pid || c->multi || strcasecmp(c->name, name))
+			continue;
+		for (j = nwins - 1; j >= 0; j--) {
+			struct win *w = wins[j];
+
+			if (w->ops == &aw_ops && ((struct awin *)w->data)->c == c) {
+				if (w->tile)
+					restore_tile(w);
+				else
+					win_raise(w);
+				break;
+			}
+		}
+		return 1;
+	}
+	return 0;
+}
+
+static void app_name_from_path(const char *path, char *out, int n)
+{
+	const char *b = strrchr(path, '/');
+
+	b = b ? b + 1 : path;
+	if (!strncmp(b, ".run", 4) && strchr(b, '-'))
+		b = strchr(b, '-') + 1;	/* (a ProFile app's copy: /tmp/.runN-Name) */
+	strncpy(out, b, (size_t)n - 1);
+	out[n - 1] = 0;
+}
+
 static void app_read0(void) { app_read(&appcs[0]); }
 static void app_read1(void) { app_read(&appcs[1]); }
 static void app_read2(void) { app_read(&appcs[2]); }
@@ -21742,7 +21821,11 @@ static int app_launch(const char *path, const char *run)
 	int to[2], from[2], i;
 	short f[8];
 	u8 hello[16 + CH_COUNT];
+	char nm[24];
 
+	app_name_from_path(path, nm, sizeof(nm));
+	if (app_activate_name(nm))
+		return 0;
 	for (i = 0; i < NAPPC && !c; i++)
 		if (!appcs[i].pid)
 			c = &appcs[i];
@@ -21801,16 +21884,10 @@ static int app_launch(const char *path, const char *run)
 	c->opened = 0;
 	c->reaped = 0;
 	c->caps = 0;
+	c->multi = 0;
 	c->clip_win = 0;
 	c->clip = R(0, 0, 0, 0);
-	{
-		const char *b = strrchr(path, '/');
-
-		b = b ? b + 1 : path;
-		if (!strncmp(b, ".run", 4) && strchr(b, '-'))
-			b = strchr(b, '-') + 1;	/* (a ProFile app's copy: /tmp/.runN-Name) */
-		strncpy(c->name, b, sizeof(c->name) - 1);
-	}
+	app_name_from_path(path, c->name, sizeof(c->name));
 	c->run[0] = 0;
 	if (run)
 		strncpy(c->run, run, sizeof(c->run) - 1);
@@ -22310,9 +22387,11 @@ static void sdk_run(int i)
 	else
 		cat(p, sizeof(p), "/apps/", sdk_names[i], (char *)0);
 	if ((a = builtin_stub(p))) {
-		a->run();
+		run_builtin_app(a);
 		return;
 	}
+	if (app_activate_name(sdk_names[i]))
+		return;
 	sdk_wait_done();
 	m[0] = 0;
 	cat(m, sizeof(m), "Opening ", sdk_names[i], "...", (char *)0);
@@ -22351,7 +22430,8 @@ static void sdk_run(int i)
 		return;
 	strcpy(p, "/apps/");
 	strcat(p, sdk_names[i]);
-	app_launch(p, NULL);
+	if (!app_activate_name(sdk_names[i]))
+		app_launch(p, NULL);
 }
 #endif
 
@@ -23231,7 +23311,7 @@ static void do_mitem(int i)
 		editor_edit(m.action == A_COPY);
 		break;
 	case A_APP:
-		apps[m.arg].run();
+		run_builtin_app(&apps[m.arg]);
 		break;
 	case A_SDK:
 		sdk_run(m.arg);
@@ -23650,7 +23730,7 @@ static void mouse_up(void)
 			if (s >= 0)
 				switch (m.action) {
 				case A_APP:
-					apps[m.arg].run();
+					run_builtin_app(&apps[m.arg]);
 					break;
 				case A_SDK:
 					sdk_run(m.arg);

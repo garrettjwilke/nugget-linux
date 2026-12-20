@@ -68,6 +68,9 @@ the screen. It has:
   a View menu, a Trash that keeps what's put in it until it's emptied, and
   a RAM disk
 - each app's own menu bar while it's in front, and an Apps menu
+- opening an app that's already running brings its window (or minimized tile)
+  to the front instead of starting another copy; an SDK app can opt into
+  multiple instances with `NUG_MULTI`
 - built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - Settings is a tabbed panel (as NugWiki's): Date & Time, Sound, Screensaver,

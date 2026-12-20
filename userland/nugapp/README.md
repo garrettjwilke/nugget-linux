@@ -60,7 +60,7 @@ in all.
 | Call | |
 |---|---|
 | `nug_init()` | 0, or -1 if the desktop didn't start this program |
-| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box; a press in the content's bottom right 16 by 11 resizes, as NugIRC's at the end of its typing line), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not), `NUG_DIRECT` (with `NUG_REDRAWS`: drawn on the screen itself when it can be, see Animation) |
+| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box; a press in the content's bottom right 16 by 11 resizes, as NugIRC's at the end of its typing line), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not), `NUG_DIRECT` (with `NUG_REDRAWS`: drawn on the screen itself when it can be, see Animation), `NUG_MULTI` (opt in to allowing more than one instance of the app; by default opening it again raises the running one) |
 | `nug_title(win, title)`, `nug_close(win)` | |
 | `nug_min_size(win, w, h)` | the smallest a `NUG_GROW` window may be resized to |
 | `nug_beep()` | the alert sound chosen in Settings (the Plus's speaker, with the networking kernel) |
