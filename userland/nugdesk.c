@@ -2477,7 +2477,7 @@ static int drag_hl(void);
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_APPMGR, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
-       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM };
+       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM, A_FOCUS };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -2576,6 +2576,7 @@ static void new_terminal(void);
 static void nugmon(void);
 static void about(void);
 static const struct win_ops term_ops;
+static const struct win_ops aw_ops;
 #if defined(MACPLUS) && !defined(NO_FLOPPIES)
 static void nuginstall(void);
 #ifdef FLOPPIES
@@ -2758,17 +2759,87 @@ static int app_list(struct appent *l, int max)
 	return n;
 }
 
+/* the currently running apps, in the desktop menu (top to bottom) */
+static void win_raise(struct win *w);
+static void restore_tile(struct win *w);
+static struct win **run_wins;
+static int nrun;
+
+static int is_running_win(struct win *w)
+{
+	return w->ops == &term_ops || w->ops == &aw_ops || w->ops->app != NULL;
+}
+
+static void app_window_label(struct win *w, char *out, int n)
+{
+	const char *s = w->ops->app && w->ops->app[0] ? w->ops->app : w->title;
+
+	if (!s || !*s)
+		s = w->ops == &term_ops ? "NugTerm" : "App";
+	strncpy(out, s, (size_t)n - 1);
+	out[n - 1] = 0;
+}
+
+static int add_running_items(int max)
+{
+	int i, n = 0;
+
+	nrun = 0;
+	if (!run_wins && !(run_wins = malloc(MAXWIN * sizeof(*run_wins))))
+		return 0;
+	for (i = nwins - 1; i >= 0 && n < max; i--) {
+		struct win *w = wins[i];
+		char lab[32];
+
+		if (!is_running_win(w))
+			continue;
+		run_wins[n] = w;
+		app_window_label(w, lab, sizeof(lab));
+		add_mitem(lab, A_FOCUS, n, 1);
+		if (w == front() && menu_n)
+			mitems[menu_n - 1].check = 1;
+		n++;
+	}
+	nrun = n;
+	return n;
+}
+
+static void focus_running(int n)
+{
+	struct win *w;
+	int i;
+
+	if (!run_wins || n < 0 || n >= nrun)
+		return;
+	w = run_wins[n];
+	for (i = 0; i < nwins && wins[i] != w; i++)
+		;
+	if (i == nwins)
+		return;
+	if (w->tile)
+		restore_tile(w);
+	else
+		win_raise(w);
+}
+
 static void build_menu_desk(int which)
 {
 	int i;
 
 	if (which == 0) {
+		int maxrun;
+
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
 #ifdef NO_HFS
 		add_mitem("App Manager...", A_APPMGR, 0, dicons[APPS_VOL].state == VS_UNIX);
 #endif
 		add_mitem("", A_NONE, 0, 0);
+		maxrun = 20 - menu_n - 7;	/* (space kept for the items below) */
+		if (maxrun > MAXWIN)
+			maxrun = MAXWIN;
+		if (maxrun > 0 && add_running_items(maxrun))
+			add_mitem("", A_NONE, 0, 0);
 #ifdef FINDER
 		add_mitem("Empty Trash...", A_EMPTY, 0, trash_full());
 		add_mitem("", A_NONE, 0, 0);
@@ -19311,8 +19382,6 @@ static int aw_auto_pic(struct win *w)
 	return aw_pic(w);
 }
 
-static const struct win_ops aw_ops;
-
 static int win_fast_draw(struct win *w)
 {
 	if (w->ops != &aw_ops)
@@ -23305,6 +23374,9 @@ static void do_mitem(int i)
 		break;
 	case A_QUIT:
 		close_editors(do_quit);
+		break;
+	case A_FOCUS:
+		focus_running(m.arg);
 		break;
 	case A_COPY:
 	case A_PASTE:

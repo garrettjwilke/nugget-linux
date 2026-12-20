@@ -71,6 +71,8 @@ the screen. It has:
 - opening an app that's already running brings its window (or minimized tile)
   to the front instead of starting another copy; an SDK app can opt into
   multiple instances with `NUG_MULTI`
+- the triangle menu lists the currently running apps above Empty Trash, so
+  picking one brings its window to the front
 - built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - Settings is a tabbed panel (as NugWiki's): Date & Time, Sound, Screensaver,
