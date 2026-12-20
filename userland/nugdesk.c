@@ -3317,9 +3317,10 @@ static void repaint(struct rect r)
 }
 
 /*
- * Part r of a picture put on the screen: r's bytes only, its edge bytes'
- * pixels in r only. The picture's rows are pstride bytes, its first the
- * screen's row py, its first byte the screen's byte pbx.
+ * Part r of a picture put where drawing goes (fb, stride -- the screen, or
+ * a band being composed off it): r's bytes only, its edge bytes' pixels in
+ * r only. The picture's rows are pstride bytes, its first the destination's
+ * row py, its first byte the destination's byte pbx.
  */
 static void pic_put(const u8 *pic, int pstride, int pbx, int py, struct rect r)
 {
@@ -3331,7 +3332,7 @@ static void pic_put(const u8 *pic, int pstride, int pbx, int py, struct rect r)
 	if (bx1 - bx0 == 1)
 		m0 &= m1;
 	for (y = r.y0; y < r.y1; y++) {
-		u8 *d = scr_fb + y * STRIDE;
+		u8 *d = fb + y * stride;
 		const u8 *b = pic + (y - py) * pstride - pbx;
 
 		d[bx0] = (d[bx0] & ~m0) | (b[bx0] & m0);
@@ -3341,6 +3342,48 @@ static void pic_put(const u8 *pic, int pstride, int pbx, int py, struct rect r)
 			d[bx1 - 1] = (d[bx1 - 1] & ~m1) | (b[bx1 - 1] & m1);
 		}
 	}
+}
+
+/*
+ * Off-screen pictures for the desktop's own (built-in) windows, as SDK
+ * apps have: draw the window into its picture, then put only the changed
+ * part on the screen (pic_put) -- a white fill never shows before its text.
+ * A row's bytes are rounded up to even, for fill_rows' fast path.
+ */
+struct wpic_ctx {
+	u8 *fb;
+	int stride, surf_w;
+	struct rect clip;
+};
+
+static int wpic_bytes(int w, int h, int *pstride)
+{
+	int s = (w + 7) >> 3;
+
+	if (s & 1)
+		s++;
+	*pstride = s;
+	return s * h;
+}
+
+static void wpic_begin(struct wpic_ctx *c, u8 *bits, int pstride, int w, int h, struct rect cl)
+{
+	c->fb = fb;
+	c->stride = stride;
+	c->surf_w = surf_w;
+	c->clip = clip;
+	fb = bits;
+	stride = pstride;
+	surf_w = w;
+	clip = r_and(cl, R(0, 0, w, h));
+}
+
+static void wpic_end(struct wpic_ctx *c)
+{
+	fb = c->fb;
+	stride = c->stride;
+	surf_w = c->surf_w;
+	clip = c->clip;
 }
 
 /* rows r.y0.. of a band (laid out as the screen's, from its row r.y0) */
@@ -15759,6 +15802,8 @@ struct ngl_launch {
 	char runlab[MAXWIN][32];
 	struct ngl_use use[NGL_MAXUSE];
 	int nuses;
+	u8 *back;			/* composed picture of the box, or NULL */
+	int bstride;
 };
 
 static int ngl_list_y(void)
@@ -16065,26 +16110,25 @@ static const char *ngl_label(struct ngl_launch *d, int i)
 	return d->qlen ? d->ent[d->res[i]].name : d->runlab[i];
 }
 
-static void ngl_draw(struct win *w, struct rect r)
+static void ngl_paint(struct win *w, int ox, int oy)
 {
 	struct ngl_launch *d = w->data;
-	int wx = w->x, wy = w->y, bw = w->w - 2, bh = w->h - 2;
-	int i, ly0 = wy + ngl_list_y(), rh = font_h + 3;
-	int tx = wx + 8, ty = wy + 7, sep = ty + font_h + 4;
+	int bw = w->w - 2, bh = w->h - 2;
+	int i, ly0 = oy + ngl_list_y(), rh = font_h + 3;
+	int tx = ox + 8, ty = oy + 7, sep = ty + font_h + 4;
 
-	(void)r;
-	fill(wx + 2, wy + 2, wx + w->w, wy + w->h, BLACK);
-	fill(wx, wy, wx + bw, wy + bh, WHITE);
-	rect(wx, wy, bw, bh, BLACK);
+	fill(ox + 2, oy + 2, ox + w->w, oy + w->h, BLACK);
+	fill(ox, oy, ox + bw, oy + bh, WHITE);
+	rect(ox, oy, bw, bh, BLACK);
 	text(tx, ty, d->query, BLACK);
 	fill(tx + str_w(d->query), ty, tx + str_w(d->query) + 1, ty + font_h, BLACK);
-	fill(wx + 4, sep, wx + bw - 4, sep + 1, BLACK);
+	fill(ox + 4, sep, ox + bw - 4, sep + 1, BLACK);
 	if (d->qlen && !d->nres) {
 		const char *m = "No matching apps";
 		int mw = str_w(m);
 
-		text(wx + 10, ly0 + 1, m, BLACK);
-		fill(wx + 10, ly0 + 1, wx + 10 + mw, ly0 + 1 + font_h, DIM);
+		text(ox + 10, ly0 + 1, m, BLACK);
+		fill(ox + 10, ly0 + 1, ox + 10 + mw, ly0 + 1 + font_h, DIM);
 		return;
 	}
 	for (i = 0; i < NGL_ROWS && d->top + i < d->nres; i++) {
@@ -16099,16 +16143,76 @@ static void ngl_draw(struct win *w, struct rect r)
 			lb[k] = s[k];
 		lb[n] = 0;
 		if (sel) {
-			fill(wx + 4, y, wx + bw - 4, y + rh - 1, BLACK);
-			text(wx + 10, y + (rh - font_h) / 2, lb, WHITE);
+			fill(ox + 4, y, ox + bw - 4, y + rh - 1, BLACK);
+			text(ox + 10, y + (rh - font_h) / 2, lb, WHITE);
 		} else
-			text(wx + 10, y + (rh - font_h) / 2, lb, BLACK);
+			text(ox + 10, y + (rh - font_h) / 2, lb, BLACK);
 	}
+}
+
+static struct rect ngl_text_rect(struct win *w, int oldw, int neww)
+{
+	int mw = max(oldw, neww);
+	int x1 = 8 + mw + 2;
+
+	if (x1 > w->w - 4)
+		x1 = w->w - 4;
+	return R(7, 6, x1, 7 + font_h + 1);
+}
+
+static struct rect ngl_list_rect(struct win *w)
+{
+	return R(1, ngl_list_y(), w->w - 3, w->h - 3);
+}
+
+static struct rect ngl_row_rect(struct win *w, int ri, int top)
+{
+	int y = ngl_list_y() + (ri - top) * (font_h + 3);
+
+	return r_and(R(1, y, w->w - 3, y + font_h + 3), ngl_list_rect(w));
+}
+
+/* compose lr into the box's picture, then put just lr on the screen */
+static void ngl_update(struct win *w, struct rect lr)
+{
+	struct ngl_launch *d = w->data;
+
+	lr = r_and(lr, R(0, 0, w->w, w->h));
+	if (r_empty(lr))
+		return;
+	if (d->back) {
+		struct wpic_ctx pc;
+
+		wpic_begin(&pc, d->back, d->bstride, w->w, w->h, lr);
+		ngl_paint(w, 0, 0);
+		wpic_end(&pc);
+	}
+	win_redraw_r(w, lr);
+}
+
+static void ngl_draw(struct win *w, struct rect r)
+{
+	struct ngl_launch *d = w->data;
+	struct rect out = r_and(r, R(w->x, w->y, w->x + w->w, w->y + w->h));
+
+	out = r_and(out, R(0, 0, SW, SH));
+	if (r_empty(out))
+		return;
+	if (d->back) {
+		pic_put(d->back, d->bstride, w->x >> 3, w->y, out);
+		return;
+	}
+	ngl_paint(w, w->x, w->y);
 }
 
 static void ngl_close_cb(struct win *w)
 {
-	free(w->data);
+	struct ngl_launch *d = w->data;
+
+	if (d) {
+		free(d->back);
+		free(d);
+	}
 }
 
 static void ngl_activate(struct win *w)
@@ -16159,7 +16263,9 @@ static void ngl_activate(struct win *w)
 static void ngl_key(struct win *w, const char *s, int n)
 {
 	struct ngl_launch *d = w->data;
-	int dirty = 0;
+	int sel0 = d->sel, top0 = d->top;
+	int oldw = str_w(d->query);
+	int query_changed = 0, sel_changed = 0;
 
 	while (n > 0) {
 		u8 c = (u8)*s;
@@ -16171,7 +16277,7 @@ static void ngl_key(struct win *w, const char *s, int n)
 					d->top = d->sel;
 				if (d->sel >= d->top + NGL_ROWS)
 					d->top = d->sel - NGL_ROWS + 1;
-				dirty = 1;
+				sel_changed = 1;
 			}
 			s += 3;
 			n -= 3;
@@ -16184,7 +16290,7 @@ static void ngl_key(struct win *w, const char *s, int n)
 					d->top = d->sel;
 				if (d->sel >= d->top + NGL_ROWS)
 					d->top = d->sel - NGL_ROWS + 1;
-				dirty = 1;
+				sel_changed = 1;
 			}
 			s += 3;
 			n -= 3;
@@ -16205,7 +16311,7 @@ static void ngl_key(struct win *w, const char *s, int n)
 					d->top = d->sel;
 				if (d->sel >= d->top + NGL_ROWS)
 					d->top = d->sel - NGL_ROWS + 1;
-				dirty = 1;
+				sel_changed = 1;
 			}
 			s++;
 			n--;
@@ -16216,7 +16322,8 @@ static void ngl_key(struct win *w, const char *s, int n)
 				d->qlen--;
 				d->query[d->qlen] = 0;
 				ngl_filter(d);
-				dirty = 2;
+				query_changed = 1;
+				sel_changed = 0;
 			}
 			s++;
 			n--;
@@ -16227,7 +16334,8 @@ static void ngl_key(struct win *w, const char *s, int n)
 				d->query[d->qlen++] = (char)c;
 				d->query[d->qlen] = 0;
 				ngl_filter(d);
-				dirty = 2;
+				query_changed = 1;
+				sel_changed = 0;
 			}
 			s++;
 			n--;
@@ -16236,11 +16344,16 @@ static void ngl_key(struct win *w, const char *s, int n)
 		s++;
 		n--;
 	}
-	if (dirty) {
-		if (dirty == 2)
-			win_redraw_r(w, R(1, 1, w->w - 1, w->h - 1));
-		else
-			win_redraw_r(w, R(1, ngl_list_y() - 2, w->w - 1, w->h - 1));
+	if (query_changed) {
+		ngl_update(w, ngl_text_rect(w, oldw, str_w(d->query)));
+		ngl_update(w, ngl_list_rect(w));
+	} else if (sel_changed) {
+		if (d->top != top0)
+			ngl_update(w, ngl_list_rect(w));
+		else if (d->sel != sel0) {
+			ngl_update(w, ngl_row_rect(w, sel0, top0));
+			ngl_update(w, ngl_row_rect(w, d->sel, d->top));
+		}
 	}
 }
 
@@ -16260,6 +16373,7 @@ static void ngl_open(void)
 {
 	struct ngl_launch *d;
 	struct win *w;
+	int bstride, bytes;
 
 	if (ngl_find())
 		return;
@@ -16272,10 +16386,19 @@ static void ngl_open(void)
 	}
 	w->data = d;
 	w->flags = WF_PLAIN | WF_NOMOVE | WF_MODAL | WF_KEYS;
-	w->x = (SW - w->w) / 2;
+	w->x = ((SW - w->w) / 2) & ~7;	/* (on a byte: the picture's rows line up) */
 	w->y = MBH + 18;
 	ngl_index_build(d);
 	ngl_filter(d);
+	bytes = wpic_bytes(w->w, w->h, &bstride);
+	if (bytes > 0 && (d->back = calloc(1, bytes))) {
+		struct wpic_ctx pc;
+
+		d->bstride = bstride;
+		wpic_begin(&pc, d->back, bstride, w->w, w->h, R(0, 0, w->w, w->h));
+		ngl_paint(w, 0, 0);
+		wpic_end(&pc);
+	}
 	win_add(w);
 }
 
