@@ -2310,14 +2310,14 @@ static const struct { const char *name, *path; u8 icon, state; } dicon0[SHORT0] 
 } dicons[NDICONS] = {
 #endif
 	{ "Nugget", "/", I_HD, VS_UNIX },
-	{ "RAM Disk", "/tmp", I_RAM, VS_UNIX },
+	{ "RAM Disk", "/tmp", I_RAM, VS_EMPTY },
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
 #ifdef NO_HFS
 	{ "Apps", "/apps", I_HD, VS_EMPTY },
 #else
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
 #endif
-	{ "Trash", NULL, I_TRASH, VS_UNIX },
+	{ "Trash", NULL, I_TRASH, VS_EMPTY },
 	{ "Home", "/root", I_HD, VS_EMPTY },
 };
 static int dsel = -1;
@@ -2383,6 +2383,10 @@ static int desk_y(int i)
 		return SH - DIH - 4;
 	if (i == HOME_VOL)
 		return 26;
+#ifdef NO_HFS
+	if (i == APPS_VOL)
+		return 26 + 58;
+#endif
 	return 26 + i * 58;
 }
 #ifdef FINDER
@@ -2835,15 +2839,11 @@ static void build_menu_desk(int which)
 		add_mitem("App Manager...", A_APPMGR, 0, dicons[APPS_VOL].state == VS_UNIX);
 #endif
 		add_mitem("", A_NONE, 0, 0);
-		maxrun = 20 - menu_n - 7;	/* (space kept for the items below) */
+		maxrun = 20 - menu_n - 5;	/* (space kept for the items below) */
 		if (maxrun > MAXWIN)
 			maxrun = MAXWIN;
 		if (maxrun > 0 && add_running_items(maxrun))
 			add_mitem("", A_NONE, 0, 0);
-#ifdef FINDER
-		add_mitem("Empty Trash...", A_EMPTY, 0, trash_full());
-		add_mitem("", A_NONE, 0, 0);
-#endif
 		add_mitem("Restart", A_RESTART, 0, 1);
 		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
 		add_mitem("", A_NONE, 0, 0);
@@ -6019,14 +6019,12 @@ static int side_places(int vols[5], const char *names[5])
 	}
 #endif
 	vols[n] = 0; names[n++] = "/";
-	vols[n] = 1; names[n++] = "RAM Disk";
 #ifndef NO_HFS
 	if (dicons[3].state == VS_HFS) {
 		vols[n] = 3;
 		names[n++] = dicons[3].name;
 	}
 #endif
-	vols[n] = TRASH; names[n++] = "Trash";
 	return n;
 }
 
@@ -13619,11 +13617,12 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 		f->v[f->nv].drive = -1;
 		f->v[f->nv].root = "/root";
 		f->nv++;
+	} else {
+		strcpy(f->v[f->nv].name, "RAM Disk");
+		f->v[f->nv].drive = -1;
+		f->v[f->nv].root = "/tmp";
+		f->nv++;
 	}
-	strcpy(f->v[f->nv].name, "RAM Disk");
-	f->v[f->nv].drive = -1;
-	f->v[f->nv].root = "/tmp";
-	f->nv++;
 	if (!last_dir[0])
 		strcpy(last_dir, home_mounted() ? "/root" : "/tmp");
 	for (d = 0; d < 2; d++)
