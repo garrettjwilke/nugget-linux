@@ -74,7 +74,18 @@ enum {
 			 * == NP_POS_AUTO lets the desktop place it */
 	NP_BOUNDS,	/* x y w h: move and/or resize a window (NP_POS_AUTO keeps
 			 * current x/y; <= 0 keeps current w/h) */
+	NP_CLIP,	/* x0 y0 x1 y1: clip this window's drawing to the box (a
+			 * text field, a status line, a scrollbar) and tell the
+			 * desktop to compose/redraw only that part; win 0 or no
+			 * fields: clip off */
+	NP_CAPS,	/* caps: NPC_* (once at start: the SDK sends NP_PRESENT) */
+	NP_PRESENT,	/* end of an update: everything drawn since the last one
+			 * is composed off screen and put on the screen in one go */
 };
+
+/* NP_CAPS: what the SDK will send (so the desktop knows to hold an update
+ * until NP_PRESENT instead of showing it when the pipe is empty) */
+#define NPC_PRESENT	1
 
 #define NP_POS_AUTO	(-32768)
 
@@ -133,9 +144,10 @@ enum {
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */
 #define NPF_GROW	1	/* it can be resized */
-#define NPF_REDRAWS	2	/* no picture kept here: drawn on the screen, and
-				 * the app asked (NE_EXPOSE) to draw what's
-				 * uncovered again */
+#define NPF_REDRAWS	2	/* no picture kept here (when RAM is tight): drawn
+				 * on the screen, and the app asked (NE_EXPOSE) to
+				 * draw what's uncovered again; with RAM to spare
+				 * the desktop keeps a picture anyway (smooth) */
 #define NPF_OWN_GROW	4	/* (with NPF_GROW) it draws its size box itself,
 				 * in its content's bottom right corner */
 #define NPF_ASK_CLOSE	8	/* its close box only asks: NE_CLOSED with 1, the

@@ -13,9 +13,14 @@
 
 /* nug_window()'s flags */
 #define NUG_GROW	1		/* a size box: the user may resize it */
-#define NUG_REDRAWS	2		/* the desktop keeps no picture of it (saves
-					 * its 1 bit a pixel): you get NUG_EXPOSE,
-					 * and draw that part again */
+#define NUG_REDRAWS	2		/* the desktop keeps no picture of it when
+					 * RAM is tight (saves its 1 bit a
+					 * pixel): you get NUG_EXPOSE, and draw
+					 * that part again. With RAM to spare the
+					 * desktop keeps a shadow picture anyway,
+					 * so uncovering is instant and redraws
+					 * don't flash; you still get the first
+					 * NUG_EXPOSE to draw it */
 #define NUG_OWN_GROW	4		/* (with NUG_GROW) you draw the size box:
 					 * a press in the bottom right 16 x 11 */
 #define NUG_ASK_CLOSE	8		/* its close box only asks: NUG_CLOSED with
@@ -140,10 +145,21 @@ int nug_fullscreen(int on);
 void nug_launch(const char *name);	/* another app opened (the Lisa's: the
 					 * ProFile's Applications, by name) */
 
-/* drawing outside x0, y0 to x1, y1 of win isn't sent (fills are cut to
- * it): for an expose, nug_clip to it, draw it all, nug_clip_off */
+/*
+ * Draw only inside x0, y0 to x1, y1 of win until nug_clip_off(): fills,
+ * frames, text, bitmaps and scrolls are clipped to the box, both here and
+ * on the desktop, and the desktop only recomposes and redraws that part of
+ * the screen. Use it for a box that changes on its own -- a text field as
+ * it is typed in, a status line, a scrollbar (or just its thumb: clip to
+ * the old and new thumb rectangles) -- and the rest of the window is never
+ * touched. For an expose, clip to the exposed rect and draw it all.
+ */
 void nug_clip(int win, int x0, int y0, int x1, int y1);
 void nug_clip_off(void);
+/* The same, named for what they do: only this box is refreshed until
+ * nug_update_end() (draw it, then nug_show() to put the update up). */
+#define nug_update_begin(win, x0, y0, x1, y1)	nug_clip(win, x0, y0, x1, y1)
+#define nug_update_end()			nug_clip_off()
 
 /* the desktop's pattern: 8 rows, the top bit leftmost (nug_desk_pat: as it
  * is, from the desktop's hello); save 1: kept on a disk too (the Lisa's
@@ -175,6 +191,10 @@ void nug_room(void);
  * changes out first); into 1: into the hard disk's DOOM, if it has it (if
  * not, the desktop says so, and nothing restarts) */
 void nug_restart(int into);
+/* End of an update: sends what was drawn since the last one and asks the
+ * desktop to put it on the screen in one go (it composes off screen first,
+ * so a fill never shows before the text drawn after it). nug_event() calls
+ * this before waiting. */
 void nug_show(void);
 /* before a wait of its own (not nug_event's): the pointer put back, the
  * drawing sent -- as nug_event does */

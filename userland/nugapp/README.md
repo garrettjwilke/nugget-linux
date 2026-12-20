@@ -43,9 +43,11 @@ the commands into it, and shows what changed. So:
 
 - **Uncovered windows reappear at once.** A window that's uncovered or
   moved is drawn again from its picture, and the app isn't asked.
-- **Drawing never waits.** Commands are buffered and sent in a batch when
+- **Each update is atomic.** Commands are buffered and sent in a batch when
   you call `nug_show()` or `nug_event()`, and nothing waits for an answer.
-  On a 68000, round trips are what's slow.
+  On a 68000, round trips are what's slow. The desktop composes the whole
+  batch (clears, text, bitmaps, scrolls) off screen and puts it on the screen
+  in one pass, so a white fill never shows alone before what goes on it.
 - **Resizing clears the window.** After a resize the window's picture is
   white and you get `NUG_SIZE`. Draw everything again then.
 
@@ -68,14 +70,14 @@ in all.
 | `nug_fill(win, x0, y0, x1, y1, pat)` | `NUG_WHITE`, `NUG_BLACK`, `NUG_GRAY`, `NUG_INVERT`, `NUG_DIM` (every other pixel made white: something disabled); x1, y1 just past the edge |
 | `nug_frame(win, x0, y0, x1, y1)` | a black outline (one command) |
 | `nug_fill_pat(win, x0, y0, x1, y1, pat)` | filled with a pattern of your own: 8 rows, the top bit leftmost, its corner at x0, y0 -- the desktop's own quick fill, where a bitmap of it is drawn a pixel at a time |
-| `nug_clip(win, x0, y0, x1, y1)`, `nug_clip_off()` | drawing outside it isn't sent, and fills are cut to it: for an expose, clip to it and draw it all |
+| `nug_clip(win, x0, y0, x1, y1)`, `nug_clip_off()` (`nug_update_begin`, `nug_update_end`) | draw only inside the box: every command is clipped to it (on the desktop too), and the desktop only recomposes/redraws that part of the screen. For an expose, clip to it and draw it all; for a text field, status line or scrollbar, clip to just that box |
 | `nug_launch(name)` | another app opened (the Lisa: the ProFile's Applications folder, by name) |
 | `nug_text(win, x, y, font, color, s, n)` | `NUG_SYSTEM` (Chicago on the Plus, 6x11 on the Lisa), or `NUG_MONO` (6x13); see below |
 | `nug_text_w(font, s, n)`, `nug_font_h(font)`, `nug_font_ascent(font)` | measuring, done locally (the widths come with the desktop's hello) |
 | `nug_bits(win, x, y, w, h, bits, how)` | a bitmap, rows of (w + 15) / 16 16-bit words, 1 = black; `NUG_COPY`, `NUG_OR`, `NUG_CLEAR`, `NUG_XOR` |
 | `nug_bits_stride(win, x, y, w, h, bits, stride, how)` | as `nug_bits`, its rows `stride` words apart: a part of a bigger picture, sent without copying it out first |
 | `nug_scroll(win, x0, y0, x1, y1, dx, dy)` | moves part of the window; dx a multiple of 8 |
-| `nug_show()` | sends what's drawn so far |
+| `nug_show()` | ends the update: sends what's drawn so far; the desktop shows all of it in one pass |
 | `nug_sync()` | `NUG_DONE` with `x` 2 comes when what you've drawn is on the screen: for animation (below) |
 | `nug_direct(win)` | 1 while a `NUG_DIRECT` window draws on the screen itself |
 | `nug_event(&e, timeout_ms)` | 1 for an event, 0 on timeout, -1 if the desktop has gone (quit) |
@@ -115,25 +117,51 @@ exposes for a window come as one.
 
 A window's picture costs the desktop 1 bit a pixel: 16 KB for a large
 window, on a machine with ~100 KB free. With `NUG_REDRAWS` the desktop
-keeps none: your drawing goes straight to the screen (into the parts of
-the window that show), and when part of it is uncovered you get
-`NUG_EXPOSE` for it, and draw it again. Draw from your own state, as a
-Nano-X or X program does.
+keeps none when RAM is tight: your drawing goes straight to the screen
+(into the parts of the window that show), and when part of it is uncovered
+you get `NUG_EXPOSE` for it, and draw it again. Draw from your own state,
+as a Nano-X or X program does.
+
+On a machine with RAM to spare (the Radius, 1.5 MB free) the desktop keeps
+a shadow picture for `NUG_REDRAWS` windows anyway. You draw the same way
+(still get the first `NUG_EXPOSE`, and draw again on `NUG_SIZE`), but
+uncovering is instant and the desktop can compose each update before
+showing it.
 
 ## Changes without flashing
 
 Nothing should flash white as it changes (a field typed in, a display, a
-count). Two rules:
+count, a scrolled page). Three rules:
 
 - Draw a change as one batch: the clear and what goes on it together,
-  with no `nug_event` or `nug_sync` between. A batch of fills, frames,
-  text and bitmaps is drawn off the screen by the desktop and put there
-  in one go (`app_read_` in nugdesk.c; the Lisa: within 128 rows), so the
-  clear never shows alone. The desktop's own windows are drawn the same
-  way (`repaint`).
+  with no `nug_event` or `nug_sync` between, then `nug_show()`. The desktop
+  composes the whole batch off screen and puts it on the screen in one
+  pass, whatever its size or commands (fills, text, bitmaps and scrolls
+  together), so the clear never shows alone.
+- Wrap a small changing area in `nug_clip(win, x0, y0, x1, y1)` /
+  `nug_clip_off()`. The desktop then clips every command to that box
+  and only recomposes/redraws that part of the screen. This is how a text
+  field updates as you type, or a scrollbar or its thumb is redrawn:
+
+  ```c
+  nug_update_begin(win, x, y, x + w, y + h);
+  nug_fill(win, x, y, x + w, y + h, NUG_WHITE);
+  nug_text(win, x + 2, y + 2, NUG_SYSTEM, NUG_TEXT_BLACK, text, n);
+  nug_update_end();
+  nug_show();
+  ```
+
 - Redraw only what changed: keep what you last drew (a field's text) and
   clear and draw just the characters that differ, and the caret
-  (FrogSurf's `cells_update`), not the whole field or line.
+  (FrogSurf's `cells_update`), not the whole field or line. For scrolling,
+  `nug_scroll()` moves existing pixels and you only draw the newly
+  exposed strip; and clip a scrollbar to its old and new thumb rectangles
+  instead of redrawing the whole bar.
+
+On a machine with little RAM (the Plus, the Lisa: no shadow picture for
+`NUG_REDRAWS` windows) the same rules still work: the old small-batch band
+and `nug_clip` keep typing and small boxes from flashing without the extra
+picture memory.
 
 ## Animation
 

@@ -310,6 +310,24 @@ static long long now_ms(void)
 	return (long)(tv.tv_sec - base) * 1000 + (long)tv.tv_usec / 1000;
 }
 
+/* MemAvailable (free, and the page cache that can go), in bytes (-1: unknown) */
+static long mem_avail(void)
+{
+	char b[200], *q;
+	int fd = open("/proc/meminfo", O_RDONLY), n;
+
+	if (fd < 0)
+		return -1;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	b[n] = 0;
+	if (!(q = strstr(b, "MemAvailable:")))
+		return -1;
+	return atol(q + 13) * 1024;
+}
+
 #ifdef TLOG	/* (a test's, NUGDESK_CFLAGS=-DTLOG: when each thing happened,
 		 * in /tmp/tl -- the clock's ms, the CPU's, what) */
 #include <sys/times.h>
@@ -2981,17 +2999,37 @@ static struct rect rep_pend;
  * height at once, 22 KB; the Lisa, short of memory: 128 rows at a time.)
  */
 #ifdef MACPLUS
-#define BATCH_ROWS	128		/* 8 KB buddy block (was SH=342: 32 KB block, saves 24 KB RAM) */
+#define BATCH_ROWS	128		/* fallback if a full-screen band can't be had */
 #else
 #define BATCH_ROWS	128
 #endif
-static u8 *band_buf;		/* BATCH_ROWS of the screen's */
+static u8 *band_buf;		/* band_rows of the screen's */
+static int band_rows;		/* SH when the whole screen fits: one pass */
 static int banding;
 static struct rect rep_after;
 
 static int glass_win(struct win *w);
 static void repaint_draw(struct rect r);
 static void band_put(const u8 *band, struct rect r);
+static int win_fast_draw(struct win *w);	/* (defined with the app windows) */
+
+static int band_alloc(void)
+{
+	long fr;
+
+	if (band_buf)
+		return 1;
+	fr = mem_avail();
+	if ((fr < 0 || fr >= 384L * 1024) && (band_buf = malloc(STRIDE * SH))) {
+		band_rows = SH;
+		return 1;
+	}
+	if ((band_buf = malloc(BATCH_ROWS * STRIDE))) {
+		band_rows = BATCH_ROWS;
+		return 1;
+	}
+	return 0;
+}
 
 static void repaint(struct rect r)
 {
@@ -3005,16 +3043,41 @@ static void repaint(struct rect r)
 				      max(rep_after.x1, r.x1), max(rep_after.y1, r.y1));
 		return;
 	}
-	if (r_empty(r) || open_menu >= 0 || VOL_UP || fb != scr_fb || stride != STRIDE ||
-	    (!band_buf && !(band_buf = malloc(BATCH_ROWS * STRIDE)))) {
+	if (r_empty(r) || open_menu >= 0 || VOL_UP || fb != scr_fb || stride != STRIDE) {
+		repaint_draw(r);
+		return;
+	}
+	/*
+	 * A part of the front window's content: copy it straight from its
+	 * picture, with no band in between (the picture already holds what's
+	 * to be shown, so there's still no half-drawn update on screen).
+	 */
+	if (!desk_only && nwins > 0) {
+		struct win *fw = front();
+
+		if (fw && !fw->tile && !glass_win(fw) && win_fast_draw(fw)) {
+			struct rect fc = w_content(fw);
+
+			if (r.x0 >= fc.x0 && r.y0 >= fc.y0 && r.x1 <= fc.x1 && r.y1 <= fc.y1) {
+				struct rect oc = clip;
+
+				clip = r;
+				ptr_hide_r(r);
+				fw->ops->draw(fw, r);
+				clip = oc;
+				return;
+			}
+		}
+	}
+	if (!band_alloc()) {
 		repaint_draw(r);
 		return;
 	}
 	ptr_hide_r(r);
 	bx0 = r.x0 >> 3;
 	bx1 = (r.x1 + 7) >> 3;
-	for (y = r.y0; y < r.y1; y += BATCH_ROWS) {
-		struct rect s = R(r.x0, y, r.x1, min(r.y1, y + BATCH_ROWS));
+	for (y = r.y0; y < r.y1; y += band_rows) {
+		struct rect s = R(r.x0, y, r.x1, min(r.y1, y + band_rows));
 		int i, opaque = (desk_only && !nwins);
 
 		if (!opaque && nwins > 0 && !desk_only && !(s.x0 & 7) && !(s.x1 & 7)) {
@@ -17693,6 +17756,9 @@ struct appc {
 	int acks;			/* NP_DIRECT answers come (a lease taken back) */
 	int reading;			/* (in app_read: not to be read again inside) */
 	char exe[64];			/* what it runs from */
+	unsigned caps;			/* NPC_* (NP_CAPS: it sends NP_PRESENT) */
+	int clip_win;			/* NP_CLIP's window, or 0 (none) */
+	struct rect clip;		/* NP_CLIP: drawing clipped to it (window's terms) */
 #ifdef APPDISK
 	char pfloc[80];			/* (from the ProFile: there, to try again) */
 	char pfarg[170];
@@ -17707,7 +17773,7 @@ struct appc {
 #endif
 };
 
-#define AW_NDIRTY	4
+#define AW_NDIRTY	16
 struct awin {
 	struct appc *c;
 	int id, pstride, down, lx, ly;
@@ -17877,6 +17943,31 @@ static int aw_pic(struct win *w)
 	return a->pic ? 0 : -1;
 }
 
+/*
+ * A NUG_REDRAWS window's 1-bit picture is 7-19 KB. On a machine with RAM to
+ * spare, keep one anyway: uncovering is instant (no white flash and no ask to
+ * redraw), and redraws can be composed in the picture and shown in one go.
+ * On a tight machine (the Plus, the Lisa) keep none, as before.
+ */
+#define AW_PIC_ROOM	(192 * 1024)
+static int aw_auto_pic(struct win *w)
+{
+	long sz = ((long)(w->w + 7) >> 3) * w->h, fr = mem_avail();
+
+	if (fr < 0 || fr < sz + AW_PIC_ROOM)
+		return -1;
+	return aw_pic(w);
+}
+
+static const struct win_ops aw_ops;
+
+static int win_fast_draw(struct win *w)
+{
+	if (w->ops != &aw_ops)
+		return 1;
+	return ((struct awin *)w->data)->pic != NULL;
+}
+
 static void aw_send_bounds(struct win *w)
 {
 	struct awin *a = w->data;
@@ -17896,6 +17987,8 @@ static void aw_resized(struct win *w)
 	struct awin *a = w->data;
 	short f[2] = { w->w, w->h };
 
+	a->ndirty = 0;
+	a->expose = R(0, 0, 0, 0);
 	if (a->pic)
 		aw_pic(w);
 	else
@@ -17914,6 +18007,9 @@ static void aw_close(struct win *w)
 	 * desktop drawn where it was, a game still drawing on the screen
 	 * itself left its last frames there) */
 	lease_off(w);
+	if (a->c && a->c->clip_win == a->id)
+		a->c->clip_win = 0;
+	a->ndirty = 0;
 	app_send(a->c, NE_CLOSED, a->id, NULL, 0, NULL, 0);
 	if (a->nhot && r_in(w_content(w), mx, my))
 		ptr_shape(0);		/* (the arrow: picked again as it moves) */
@@ -17979,7 +18075,7 @@ static int aw_due(struct win *w)
 {
 	struct awin *a = w->data;
 
-	return !a->pic && !r_empty(a->expose);
+	return !r_empty(a->expose);
 }
 
 static void aw_tick(struct win *w)
@@ -17987,7 +18083,7 @@ static void aw_tick(struct win *w)
 	struct awin *a = w->data;
 	short f[2] = { mx - w->x, my - w->y };
 
-	if (!a->pic && !r_empty(a->expose) && !quiet()) {
+	if (!r_empty(a->expose) && !quiet()) {
 		short e[4] = { a->expose.x0, a->expose.y0, a->expose.x1, a->expose.y1 };
 
 		if (!a->sized)
@@ -19073,6 +19169,7 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 	int ry = with_pos ? fld(m, 1) : NP_POS_AUTO;
 	int ww = fld(m, with_pos ? 2 : 0), hh = fld(m, with_pos ? 3 : 1);
 	int fl = fld(m, with_pos ? 4 : 2);
+	int auto_pic = 0;
 
 #ifdef APPDISK
 	if (c == launch_app)
@@ -19104,6 +19201,8 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 	a->c = c;
 	a->id = id;
 	a->ndirty = 0;
+	if (c->clip_win == id)
+		c->clip_win = 0;
 	w->data = a;
 	c->opened = 1;
 	if (app_icon(c->name) >= 0)	/* (its own, minimized) */
@@ -19117,11 +19216,14 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 	a->noptr = (fl & NPF_NOPTR) != 0;	/* (no pointer: it may capture the mouse) */
 	a->moves = (fl & NPF_MOVES) != 0;
 	a->mlx = a->mly = -32768;
-	if (!(fl & NPF_REDRAWS) && aw_pic(w) < 0) {
-		free(a);
-		free(w);
-		return;
-	}
+	if (!(fl & NPF_REDRAWS)) {
+		if (aw_pic(w) < 0) {
+			free(a);
+			free(w);
+			return;
+		}
+	} else if (!(fl & NPF_DIRECT) && aw_auto_pic(w) == 0)
+		auto_pic = 1;
 	if (with_pos && rx != NP_POS_AUTO && ry != NP_POS_AUTO) {
 		w->x = clamp_win_x(rx, w->w);
 		w->y = clamp_win_y(ry, w->h);
@@ -19148,6 +19250,8 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len, int with_pos)
 			return;
 		}
 	}
+	if (auto_pic)		/* (its first expose: let it draw its picture) */
+		a->expose = R(0, 0, w->w, w->h);
 	win_add(w);
 	aw_send_bounds(w);
 	if (w->zoomed) {
@@ -19367,14 +19471,37 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 	u8 *ofb = fb;
 	int ost = stride, osw = surf_w;
 	struct rect oc = clip, ch, part[16];
+	struct rect ac = R(0, 0, w->w, w->h);
 	int n, i;
 
+	if (a->c && a->c->clip_win == a->id)
+		ac = r_and(ac, a->c->clip);
+	if (r_empty(ac)) {
+		if (!a->pic)
+			aw_expose(a, R(0, 0, w->w, w->h));
+		return;
+	}
 	if (!a->pic) {
 		n = quiet() ? -1 : aw_visible(w, part, 16);
 		if (n < 0) {
 			/* (a menu, a window being moved: drawn again later, by the app) */
 			aw_expose(a, R(0, 0, w->w, w->h));
 			return;
+		}
+		if (n > 0) {		/* (NP_CLIP: only the box asked for) */
+			struct rect sc = R(w->x + ac.x0, w->y + ac.y0,
+					   w->x + ac.x1, w->y + ac.y1);
+			int k = 0;
+
+			for (i = 0; i < n; i++) {
+				struct rect p = r_and(part[i], sc);
+
+				if (!r_empty(p))
+					part[k++] = p;
+			}
+			n = k;
+			if (!n)
+				return;
 		}
 		if (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w)))) {
 			/*
@@ -19430,25 +19557,15 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 	fb = a->pic;
 	stride = a->pstride;
 	surf_w = w->w;
-	clip = R(0, 0, w->w, w->h);
+	clip = ac;
 	ch = aw_do(w, op, m, len, 0, 0);
 	fb = ofb;
 	stride = ost;
 	surf_w = osw;
 	clip = oc;
+	ch = r_and(ch, ac);
 	if (r_empty(ch))
 		return;
-	/* Fast path for buffered NP_SCROLL: when the window is front & unobscured
-	 * and has no pending dirty pixels, scroll scr_fb directly in sync with
-	 * a->pic instead of re-blitting the whole scrolled rect through band_buf. */
-	if (op == NP_SCROLL && !quiet() && !w->tile && !a->ndirty &&
-	    aw_visible(w, part, 16) == 1 && r_eq(part[0], w_content(w))) {
-		clip = part[0];
-		ptr_hide_r(part[0]);
-		aw_do(w, op, m, len, w->x, w->y);
-		clip = oc;
-		return;
-	}
 	aw_dirty_add(a, ch);
 }
 
@@ -19482,6 +19599,8 @@ static void app_gone(struct appc *c)
 	if (c->run[0])
 		unlink(c->run);
 	c->run[0] = 0;
+	c->caps = 0;
+	c->clip_win = 0;
 	c->was = c->pid;		/* (how it ended: app_reaped, when it's reaped) */
 	c->pid = 0;
 #ifdef MACPLUS
@@ -19792,6 +19911,34 @@ static void app_read(struct appc *c)
 	c->reading--;
 }
 
+/*
+ * Show what an app has drawn into its windows' pictures. An app that sends
+ * NP_PRESENT (the SDK's nug_show) tells us when an update is complete, so
+ * nothing goes on the screen until then: a fill and its text (or a whole
+ * page) arrive as one update, never with the white fill alone first. An app
+ * that doesn't send NP_PRESENT has its drawing shown when its messages have
+ * been read, as before.
+ */
+static void app_flush(struct appc *c, int force)
+{
+	int i;
+
+	if (!c || (!force && (c->caps & NPC_PRESENT)))
+		return;
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
+			struct win *w = wins[i];
+			struct awin *a = w->data;
+			int k;
+
+			if (!w->tile)
+				for (k = 0; k < a->ndirty; k++)
+					repaint(R(w->x + a->dirty[k].x0, w->y + a->dirty[k].y0,
+						  w->x + a->dirty[k].x1, w->y + a->dirty[k].y1));
+			a->ndirty = 0;
+		}
+}
+
 static void app_read_(struct appc *c)
 {
 	int n, i, p, more = 0;
@@ -19809,8 +19956,7 @@ again:
 	}
 	c->n += n;
 	bb = R(0, 0, 0, 0);
-	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE &&
-	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE))))
+	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE && band_alloc())
 		bb = batch_rows(c, 0);
 	if (!r_empty(bb)) {
 		int y, bx0 = bb.x0 >> 3, bx1 = (bb.x1 + 7) >> 3;
@@ -19853,18 +19999,37 @@ again:
 		}
 		w = aw_find(c, m[3]);
 		switch (m[2]) {
+		case NP_CAPS:
+			c->caps = len >= 6 ? (unsigned)fld(m, 0) : NPC_PRESENT;
+			break;
+		case NP_CLIP:
+			if (m[3] && len >= 12) {
+				c->clip_win = m[3];
+				c->clip = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
+			} else {
+				c->clip_win = 0;
+				c->clip = R(0, 0, 0, 0);
+			}
+			break;
+		case NP_PRESENT:
+			app_flush(c, 1);
+			break;
 		case NP_OPEN:
+			app_flush(c, 1);
 			aw_open(c, m[3], m, len, 0);
 			break;
 		case NP_OPEN_AT:
+			app_flush(c, 1);
 			if (len >= 14)
 				aw_open(c, m[3], m, len, 1);
 			break;
 		case NP_BOUNDS:
+			app_flush(c, 1);
 			if (w && len >= 12)
 				aw_set_bounds(w, fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
 			break;
 		case NP_TITLE:
+			app_flush(c, 1);
 			if (w) {
 				int k = min(len - 4, (int)sizeof(w->title) - 1);
 
@@ -19875,6 +20040,7 @@ again:
 			}
 			break;
 		case NP_CLOSE:
+			app_flush(c, 1);
 			if (w) {
 				((struct awin *)w->data)->c = NULL;	/* (not told) */
 				win_close(w);
@@ -19888,6 +20054,7 @@ again:
 			}
 			break;
 		case NP_FULL:		/* (the whole screen the app's, or given back) */
+			app_flush(c, 1);
 			full_msg(c, len >= 6 ? fld(m, 0) : 0);
 			break;
 		case NP_CAPTURE:	/* (the mouse the app's, or given back) */
@@ -19897,6 +20064,7 @@ again:
 		case NP_SYNC: {		/* (what came before is drawn: say so) */
 			short f[1] = { len >= 6 ? fld(m, 0) : 2 };
 
+			app_flush(c, 1);
 			app_send(c, NE_DONE, 0, f, 1, NULL, 0);
 			break;
 		}
@@ -19904,6 +20072,7 @@ again:
 			sys_beep();
 			break;
 		case NP_RESTART:	/* (an app's Restart: "Boot into DOOM") */
+			app_flush(c, 1);
 #ifdef ROOMCHECK
 			if (len >= 6 && fld(m, 0) == 1 && doom_arm() < 0) {
 				alert("DOOM isn't on this disk.\n"
@@ -19938,6 +20107,7 @@ again:
 #endif
 			break;
 		case NP_LAUNCH: {	/* another app opened (Settings' Wallpaper...) */
+			app_flush(c, 1);
 #ifdef APPDISK
 			char name[32];
 			int l = min(len - 4, (int)sizeof(name) - 1);
@@ -19953,6 +20123,7 @@ again:
 			int l = len - 4;
 			u8 *b = l > 0 ? malloc(l) : NULL;
 
+			app_flush(c, 1);
 			free(c->menus);
 			c->menus = b;
 			c->menus_len = b ? l : 0;
@@ -19965,6 +20136,7 @@ again:
 			u8 *p = c->menus, *e = p + c->menus_len;
 			int id = fld(m, 0);
 
+			app_flush(c, 1);
 			for (; p && p < e; p += p[0] == NPM_MENU ? 2 + p[1] : 5 + p[4])
 				if (p[0] != NPM_MENU && (p[0] << 8 | p[1]) == id) {
 					p[3] = fld(m, 1);
@@ -20010,6 +20182,7 @@ again:
 			break;
 		}
 		case NP_DESKPAT:	/* save, then the pattern's 8 bytes */
+			app_flush(c, 1);
 #if defined(EDITOR) || defined(APPDISK)
 			if (len >= 4 + 2 + 8) {
 #ifdef APPDISK
@@ -20055,18 +20228,10 @@ again:
 		goto again;
 	}
 flush:
-	for (i = 0; i < nwins; i++)
-		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
-			struct win *w = wins[i];
-			struct awin *a = w->data;
-			int k;
-
-			if (!w->tile)
-				for (k = 0; k < a->ndirty; k++)
-					repaint(R(w->x + a->dirty[k].x0, w->y + a->dirty[k].y0,
-						  w->x + a->dirty[k].x1, w->y + a->dirty[k].y1));
-			a->ndirty = 0;
-		}
+	if (c->caps & NPC_PRESENT)
+		;	/* (the app says when its update is complete: NP_PRESENT) */
+	else
+		app_flush(c, 1);
 }
 
 /*
@@ -20310,6 +20475,9 @@ static int app_launch(const char *path, const char *run)
 	c->n = 0;
 	c->opened = 0;
 	c->reaped = 0;
+	c->caps = 0;
+	c->clip_win = 0;
+	c->clip = R(0, 0, 0, 0);
 	{
 		const char *b = strrchr(path, '/');
 

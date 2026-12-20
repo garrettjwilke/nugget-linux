@@ -32,7 +32,7 @@ int nug_screen_w, nug_screen_h;
  * binary has FrogSurf in it, whose bss every desktop process would carry) */
 #define OUTSZ	1024
 static unsigned char *out, *in;
-static int nout, nin, gone;
+static int nout, nin, gone, out_pending;
 static int sys_h = 11, sys_asc = 9, mono_w = 6, mono_h = 13, first = 32, count;
 static unsigned char widths[224];
 static unsigned char used[NP_MAXWIN + 1];
@@ -425,17 +425,33 @@ static void nm_send(void)
 	nm_sent = 1;
 }
 
+static void out_flush(void)
+{
+	if (nout > 0) {
+		put_out(out, nout);
+		nout = 0;
+		out_pending = 1;
+	}
+}
+
 void nug_show(void)
 {
 	/* (the flag down first: nm_send's msg may come back here with the
 	 * buffer still full -- and sent the menus again, and again, till the
 	 * stack ran into the data: FrogSurf on the Plus) */
+	static const unsigned char present[4] = { 0, 4, NP_PRESENT, 0 };
+
 	if (nm_dirty) {
 		nm_dirty = 0;
 		nm_send();
 	}
-	put_out(out, nout);
-	nout = 0;
+	out_flush();
+	if (!out_pending)
+		return;
+	out_pending = 0;
+	/* One update: the desktop composes all of it off screen and puts it
+	 * on the screen in one pass (no fill showing before its text). */
+	put_out(present, 4);
 }
 
 /* a message: op, window, nf fields, then len bytes of data */
@@ -447,7 +463,7 @@ static void msg(int op, int win, const short *f, int nf, const void *data, int l
 	if (total > NP_MAX)
 		return;
 	if (nout + total > OUTSZ)
-		nug_show();
+		out_flush();
 	if (total > OUTSZ) {		/* (a big bitmap: straight out) */
 		p = out;
 		*p++ = total >> 8;
@@ -459,8 +475,9 @@ static void msg(int op, int win, const short *f, int nf, const void *data, int l
 			*p++ = f[i];
 		}
 		nout = p - out;
-		nug_show();
+		out_flush();
 		put_out(data, len);
+		out_pending = 1;
 		return;
 	}
 	p = out + nout;
@@ -1661,6 +1678,11 @@ int nug_init(void)
 			return -1;
 		nin += n;
 	}
+	{
+		short f[1] = { NPC_PRESENT };
+
+		msg(NP_CAPS, 0, f, 1, NULL, 0);	/* (every update ends with NP_PRESENT) */
+	}
 	nm_defaults();			/* (File and Edit: sent with what's next) */
 	return 0;
 }
@@ -1763,15 +1785,24 @@ static int clip_on, cwin, cx0, cy0, cx1, cy1;
 
 void nug_clip(int win, int x0, int y0, int x1, int y1)
 {
+	short f[4] = { x0, y0, x1, y1 };
+
 	clip_on = 1;
 	cwin = win;
 	cx0 = x0;
 	cy0 = y0;
 	cx1 = x1;
 	cy1 = y1;
+	/* Tell the desktop too: it clips every command to the box and only
+	 * recomposes/redraws that part of the screen. */
+	msg(NP_CLIP, win, f, 4, NULL, 0);
 }
 
-void nug_clip_off(void) { clip_on = 0; }
+void nug_clip_off(void)
+{
+	clip_on = 0;
+	msg(NP_CLIP, 0, NULL, 0, NULL, 0);
+}
 
 static int outside(int win, int x0, int y0, int x1, int y1)
 {

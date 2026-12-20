@@ -134,8 +134,12 @@ Nugget apps look and behave alike. Please follow these:
 
 - **Never flash.** Redraw only what changed, and draw a change as one
   batch: the white fill and the new text together, with no `nug_event`
-  between. The desktop puts a batch on the screen in one go, so nobody
-  ever sees the white. (`draw_count` in hello.c does exactly this.)
+  between. The desktop composes each batch off screen and puts it on the
+  screen in one go, so nobody ever sees the white. (`draw_count` in
+  hello.c does exactly this.) For a box that changes on its own (a text
+  field, a status line, a scrollbar thumb), wrap the redraw in
+  `nug_clip(win, x0, y0, x1, y1)` / `nug_clip_off()`: the desktop then
+  clips every command to that box and only redraws that part of the screen.
 - **Stay small.** The library has no stdio and no `malloc`, and Hello is
   16 KB. Memory is tight: see the next section.
 - **Mac-like.** Menus in the menu bar, Command-keys for menu items, About
