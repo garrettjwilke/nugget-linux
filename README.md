@@ -80,6 +80,9 @@ the screen. It has:
   size; it always cycles 1, 2, 4, 8, 16, 32 and back down through 2). They
   move or alternate full-screen to protect old CRTs; any mouse move, click
   or key wakes the desktop.
+  On the Desktop page, **Boot into NugDesk on startup** mounts Home first at
+  boot, skips the banner and other TTY startup text, and starts NugDesk from
+  the tty1 login shell. Quit Desktop still leaves a shell for that boot.
 - the Plus ROM's own Chicago font and cursors
 - wallpaper: a desktop pattern, or a picture from the hard disk's Wallpapers
   folder (any MacPaint document; the disk comes with a set of dithered

@@ -167,9 +167,30 @@ if [ -n "$NET" ]; then
   install -m 644 $U/www/index.html $R/www/index.html
   install -m 755 $U/www/fetch.cgi $R/www/cgi-bin/fetch
 fi
+# Pin Home to SCSI ID 1, Apps to SCSI ID 2 and the NugWiki corpus to SCSI ID 3
+# so they are not grabbed by auto-probe. The corpus mount is read-only.
+# Mount Home first: its Settings checkbox (autoboot) can then skip the
+# banner, meminfo and all the other TTY output and go straight to NugDesk.
+if [ -n "$NET" ]; then
+  cat > $R/etc/rc <<'RC'
+home_mounted=
+apps_mounted=
+mount -t macfat scsi1 /root 2>/dev/null && home_mounted=1
+RC
+  if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
+    cat >> $R/etc/rc <<'RC'
+mount -t macfat scsi2 /apps 2>/dev/null && apps_mounted=1
+mkdir -p /root/nugwiki
+mount -t macfat -o ro scsi3 /root/nugwiki 2>/dev/null
+RC
+  fi
+  cat >> $R/etc/rc <<'RC'
+[ -f /root/.config/nugdesk/autoboot ] && exit 0
+RC
+fi
 if [ -n "$RADIUS" ]; then
   # Clear the console on TTY startup without the ASCII art banner
-  cat > $R/etc/rc <<'RC'
+  cat >> $R/etc/rc <<'RC'
 printf '\033[H\033[2J'
 sed -n 1,3p /proc/meminfo
 RC
@@ -177,21 +198,21 @@ else
   # /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
   # in the project root, which the build mounts at /out) and a blank line.
   { printf '\033[H\033[2J'; awk '{ sub(/[ \t]+$/, ""); print }' /out/asciilogo.txt; echo; } > $R/etc/banner
-  cat > $R/etc/rc <<'RC'
+  cat >> $R/etc/rc <<'RC'
 cat /etc/banner
 sed -n 1,3p /proc/meminfo
 RC
 fi
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
-# Pin Home to SCSI ID 1, Apps to SCSI ID 2 and the NugWiki corpus to SCSI ID 3
-# so they are not grabbed by auto-probe. The corpus mount is read-only.
 if [ -n "$NET" ]; then
-  echo "mount -t macfat scsi1 /root 2>/dev/null && echo 'FAT SCSI disk mounted on /root.'" >> $R/etc/rc
+  cat >> $R/etc/rc <<'RC'
+[ -n "$home_mounted" ] && echo 'FAT SCSI disk mounted on /root.'
+RC
   if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
-    echo "mount -t macfat scsi2 /apps 2>/dev/null && echo 'Apps SCSI disk mounted on /apps.'" >> $R/etc/rc
-    echo "mkdir -p /root/nugwiki" >> $R/etc/rc
-    echo "mount -t macfat -o ro scsi3 /root/nugwiki 2>/dev/null" >> $R/etc/rc
+    cat >> $R/etc/rc <<'RC'
+[ -n "$apps_mounted" ] && echo 'Apps SCSI disk mounted on /apps.'
+RC
   fi
 fi
 cat > $R/etc/profile <<'PRO'
@@ -201,6 +222,11 @@ export PS1='macplus:\w# '
 export HISTFILE=/root/.hush_history
 [ "$PWD" = "/" ] && cd "$HOME"
 [ -r /root/profile ] && . /root/profile
+if [ -x /bin/nugdesk ] && [ -f /root/.config/nugdesk/autoboot ] &&
+   [ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.autoboot ]; then
+	: > /tmp/.autoboot
+	exec /bin/nugdesk
+fi
 PRO
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # The networking set's disk 2: the root above (rootfs-net: no longer a

@@ -433,6 +433,7 @@ static void saver_defaults(void)
 }
 #define NMOUSE	4
 static int mouse_speed = 1;
+static int autoboot;			/* boot straight into the desktop */
 static int mouse_speed_pct(void)
 {
 	switch (mouse_speed) {
@@ -14847,6 +14848,8 @@ static void prefs_more(const char *b)
 			if (v >= 0 && v < NMOUSE)
 				mouse_speed = v;
 		}
+		if ((p = strstr(b, "autoboot=")))
+			autoboot = p[9] == '1';
 		for (k = 0; k < NSAVER; k++) {
 			char key[24], *kp = put_str(key, "savercfg");
 			int j, n = saver_nparams(k);
@@ -15011,6 +15014,9 @@ static int prefs_text(char *b)
 	q = put_str(q, "mouse_speed=");
 	q = put_num(q, (unsigned long)mouse_speed, 0);
 	*q++ = '\n';
+	q = put_str(q, "autoboot=");
+	*q++ = autoboot ? '1' : '0';
+	*q++ = '\n';
 	{
 		int st, j;
 
@@ -15071,6 +15077,15 @@ static void prefs_save(void)
 			write(fd, b, n);
 			close(fd);
 		}
+		if (autoboot) {
+			fd = open("/root/.config/nugdesk/autoboot",
+				  O_WRONLY | O_CREAT | O_TRUNC, 0644);
+			if (fd >= 0) {
+				write(fd, "1\n", 2);
+				close(fd);
+			}
+		} else
+			unlink("/root/.config/nugdesk/autoboot");
 		free(b);
 		return;
 	}
@@ -15670,7 +15685,7 @@ static const char *st_page_name(int i)
 	}
 }
 enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW };
-enum { SH_PAGE, SH_FIELD, SH_SPUP, SH_SPDN, SH_ACT, SH_MSPEED };
+enum { SH_PAGE, SH_FIELD, SH_SPUP, SH_SPDN, SH_ACT, SH_MSPEED, SH_AUTOBOOT };
 enum { NF_NONE = -1, NF_WAIT = 0, NF_PARAM = 1 };
 
 static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -15693,6 +15708,7 @@ struct settings {
 	int page;
 	int vol_pick, alert_pick, tz_pick, tz_auto_pick;
 	int wait_pick, saver_kind_pick, mouse_pick;
+	int autoboot_pick;
 	int cfg_pick[NSAVER][SAVER_MAX_PAR];
 	int list_top, num_edit, num_fresh;
 	int held_x0, held_y0, held_x1, held_y1;
@@ -15968,6 +15984,22 @@ static void st_radio(struct win *w, int lx, int ly, int on, const char *lab, int
 	rect(x, y + 1, 12, 12, BLACK);
 	if (on)
 		fill(x + 3, y + 4, x + 9, y + 10, BLACK);
+	text(x + 20, y + 1, lab, BLACK);
+	st_record(s, ST_CX + lx - 4, ly, ST_CX + lx + 20 + tw + 4, ly + st_row_h(), kind, val);
+}
+
+static void st_checkbox(struct win *w, int lx, int ly, int on, const char *lab, int kind, int val)
+{
+	struct settings *s = w->data;
+	int x = w->x + ST_CX + lx, y = w->y + ly;
+	int tw = str_w(lab), k;
+
+	rect(x, y + 1, 12, 12, BLACK);
+	if (on)
+		for (k = 0; k < 9; k++) {
+			fill(x + 1 + k, y + 2 + k, x + 2 + k, y + 3 + k, BLACK);
+			fill(x + 9 - k, y + 2 + k, x + 10 - k, y + 3 + k, BLACK);
+		}
 	text(x + 20, y + 1, lab, BLACK);
 	st_record(s, ST_CX + lx - 4, ly, ST_CX + lx + 20 + tw + 4, ly + st_row_h(), kind, val);
 }
@@ -16253,6 +16285,13 @@ static void st_draw_mouse(struct win *w)
 	}
 }
 
+static int st_desk_auto_y(void)
+{
+	int rh = st_row_h();
+
+	return 32 + (rh + 2) + ACT_H + 12 + (rh + 2) + ACT_H + 14;
+}
+
 static void st_draw_desk(struct win *w)
 {
 	struct settings *s = w->data;
@@ -16265,6 +16304,8 @@ static void st_draw_desk(struct win *w)
 	st_heading(w, 0, y, "Network");
 	y += rh + 2;
 	st_action(w, 0, y, "Network...", s->held == H_NET, H_NET);
+	st_checkbox(w, 0, st_desk_auto_y(), s->autoboot_pick,
+		    "Boot into NugDesk on startup", SH_AUTOBOOT, 0);
 }
 
 static void st_paint(struct win *w, struct rect r)
@@ -16418,6 +16459,13 @@ static void st_rdraw_mouse_row(struct win *w, int i)
 	int y = 32 + rh + i * rh;
 
 	st_rdraw(w, ST_CX - 4, y - 1, ST_W, y + rh + 1);
+}
+
+static void st_rdraw_autoboot(struct win *w)
+{
+	int y = st_desk_auto_y();
+
+	st_rdraw(w, ST_CX - 4, y - 2, ST_W, y + st_row_h() + 2);
 }
 
 static void st_rdraw_snd_row(struct win *w, int y)
@@ -16664,6 +16712,7 @@ static void st_apply(struct win *w)
 		mouse_speed = s->mouse_pick;
 		mouse_speed_apply();
 	}
+	autoboot = s->autoboot_pick ? 1 : 0;
 	saver_touch();
 	prefs_save();
 	win_close(w);
@@ -16839,6 +16888,10 @@ static void st_click(struct win *w, int x, int y, int dbl)
 				st_rdraw_mouse_row(w, old);
 				st_rdraw_mouse_row(w, h->val);
 			}
+			break;
+		case SH_AUTOBOOT:
+			s->autoboot_pick = !s->autoboot_pick;
+			st_rdraw_autoboot(w);
 			break;
 		}
 		return;
@@ -17181,6 +17234,7 @@ static void settings(void)
 		s->wait_pick = 1440;
 	s->saver_kind_pick = saver_kind;
 	s->mouse_pick = mouse_speed;
+	s->autoboot_pick = autoboot;
 	memcpy(s->cfg_pick, saver_cfg, sizeof(s->cfg_pick));
 	s->list_top = saver_kind >= SV_LIST_N ? saver_kind - SV_LIST_N + 1 : 0;
 	s->num_edit = NF_NONE;
