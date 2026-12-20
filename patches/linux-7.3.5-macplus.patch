@@ -10071,7 +10071,7 @@ new file mode 100644
 index 000000000..3b24338d7
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,360 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -10118,6 +10118,7 @@ index 000000000..3b24338d7
 +static bool mouse_down;
 +bool macplus_dcd[2];			/* X1 and Y1 as last seen (0 or 1) */
 +static struct macplus_cursor kcur;
++static s16 mouse_speed_rem_x, mouse_speed_rem_y;	/* (percent's fraction) */
 +
 +/* Nano-X's acceleration: steps beyond thresh count scale times */
 +static int accel(int d)
@@ -10129,6 +10130,18 @@ index 000000000..3b24338d7
 +	return d < 0 ? -a : a;
 +}
 +
++/* the pointer's speed, as a percent of the normal (keeps the fraction
++ * between reports, so a slow pointer still moves) */
++static int speed_scale(int d, s16 *rem)
++{
++	int speed = kcur.speed > 0 ? kcur.speed : 100;
++	int v = d * speed + *rem;
++	int q = v / 100;
++
++	*rem = v - q * 100;
++	return q;
++}
++
 +/* the steps move the cursor, which is redrawn unless the server is drawing */
 +static void kcursor_vbl(int dx, int dy)
 +{
@@ -10137,7 +10150,8 @@ index 000000000..3b24338d7
 +	if (!c->on)
 +		return;
 +	if (dx || dy) {
-+		int x = c->x + accel(dx), y = c->y + accel(dy);
++		int x = c->x + speed_scale(accel(dx), &mouse_speed_rem_x);
++		int y = c->y + speed_scale(accel(dy), &mouse_speed_rem_y);
 +
 +		c->x = clamp(x, (int)c->minx, (int)c->maxx);
 +		c->y = clamp(y, (int)c->miny, (int)c->maxy);
@@ -12409,7 +12423,7 @@ new file mode 100644
 index 000000000..e94e5f8e3
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus_cursor.h
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,307 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Mac Plus mouse cursor, drawn by the kernel at each vertical blank (as
@@ -12437,6 +12451,7 @@ index 000000000..e94e5f8e3
 +	volatile short x, y;	/* the hot spot: the kernel moves it */
 +	short minx, miny, maxx, maxy;	/* where x, y may go */
 +	short thresh, scale;	/* acceleration (Nano-X's) */
++	short speed;		/* pointer speed: percent of normal (100) */
 +	short hotx, hoty, h;	/* the image: its hot spot and rows */
 +	unsigned short mask[MPC_ROWS];	/* the pixels drawn, MSB leftmost */
 +	unsigned short ink[MPC_ROWS];	/* of those, the ones set to 1 (black) */

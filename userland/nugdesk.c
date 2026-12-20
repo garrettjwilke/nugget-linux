@@ -358,6 +358,82 @@ static int quit;
 static int button;			/* the mouse's, as last seen */
 struct win;
 static void open_menu_at(struct win *owner, int which);
+static void close_menu(void);
+
+/* Screensaver: a few built-in flashing patterns for old CRTs, after the
+ * screen has been idle for saver_secs (0: never). The mouse speed is a
+ * percent of the raw pointer motion (the Plus's kernel cursor reads
+ * macplus_cursor.speed; ours scales the reports). */
+#define NSAVER_TIME	7
+static int saver_time_secs(int i)
+{
+	switch (i) {
+	case 0: return 0;
+	case 1: return 60;
+	case 2: return 120;
+	case 3: return 300;
+	case 4: return 600;
+	case 5: return 900;
+	default: return 1800;
+	}
+}
+static void saver_time_label(int i, char *b)
+{
+	int m = saver_time_secs(i) / 60;
+	char *p;
+
+	if (!m) {
+		put_str(b, "Never");
+		return;
+	}
+	p = put_num(b, m, 0);
+	put_str(p, m == 1 ? " minute" : " minutes");
+}
+#define NSAVER	4
+static const char *saver_name(int i)
+{
+	switch (i) {
+	case 0: return "Flashing Bars";
+	case 1: return "Bouncing Ball";
+	case 2: return "Starfield";
+	default: return "Checkerboard";
+	}
+}
+#define NMOUSE	4
+static int mouse_speed = 1;
+static int mouse_speed_pct(void)
+{
+	switch (mouse_speed) {
+	case 0: return 50;
+	case 1: return 100;
+	case 2: return 150;
+	default: return 200;
+	}
+}
+static const char *mouse_speed_name(int i)
+{
+	switch (i) {
+	case 0: return "Slow";
+	case 1: return "Normal";
+	case 2: return "Fast";
+	default: return "Very fast";
+	}
+}
+static int saver_secs = 300;
+static int saver_kind;
+static int saver_on;
+static long long saver_last, saver_next;
+static unsigned int saver_frame;
+static int mouse_remx, mouse_remy;
+static int saver_suppress, saver_swallow;
+static void saver_touch(void);
+static void saver_wake(void);
+static void saver_stop(void);
+static void saver_tick(void);
+static void mouse_speed_apply(void);
+static int saver_direct_busy(void);
+static struct appc *full_c;		/* (the app its NP_FULL has the screen) */
+static struct win *cap_win;		/* (the app its NP_CAPTURE reads the mouse) */
 
 /* pipes from helpers, watched in the main loop: fd and what reads it */
 #define NWATCH	8
@@ -1454,6 +1530,7 @@ static void kc_open(void)
 	c->maxy = SH - 1;
 	c->thresh = 5;			/* (Nano-X's acceleration) */
 	c->scale = 3;
+	c->speed = (short)mouse_speed_pct();
 	c->pitch = STRIDE;
 	c->rows = SH;
 	c->screen = fb;
@@ -1470,6 +1547,25 @@ static void kc_open(void)
 #else
 static int kc_draws(void) { return 0; }	/* (the Lisa: we draw it) */
 #endif
+
+static void mouse_speed_apply(void)
+{
+#ifdef MACPLUS
+	if (kc)
+		kc->speed = (short)mouse_speed_pct();
+#endif
+	mouse_remx = mouse_remy = 0;
+}
+
+/* one report's delta scaled by the mouse speed (keeps the fraction) */
+static int mouse_step(int d, int *rem)
+{
+	int v = d * mouse_speed_pct() + *rem;
+	int q = v / 100;
+
+	*rem = v - q * 100;
+	return q;
+}
 
 /* ours (no kernel cursor): drawn over the screen, what was under it kept */
 static int ptr_on;
@@ -1532,6 +1628,8 @@ static void ptr_show(void)
 {
 	int row, b, x = mx - pshape->hx, y = my - pshape->hy;
 
+	if (saver_on)
+		return;
 #ifdef MACPLUS
 	if (kc) {
 		if (kc_held) {
@@ -3035,6 +3133,8 @@ static void repaint(struct rect r)
 {
 	int y, bx0, bx1;
 
+	if (saver_on)
+		return;
 	r = r_and(r, R(0, 0, SW, SH));
 	if (banding) {			/* (asked for while drawing: after) */
 		if (!r_empty(r))
@@ -3660,7 +3760,7 @@ static void live_redraw(struct win *w)
 {
 	struct rect r, old = clip;
 
-	if (quiet())
+	if (quiet() || saver_on)
 		return;
 	if (w->tile && (w->flags & WF_LIVE) && w->ops->tile && !tile_clear(w)) {
 		tile_pieces(w, tile_rect(w->tile - 1), 0);
@@ -4255,6 +4355,8 @@ static int w_clear(struct win *w)
 /* r drawn: straight onto the screen if nothing's in front, else repaint */
 static void term_put_r(struct win *w, struct rect r)
 {
+	if (saver_on)
+		return;
 	if (w_clear(w) && !nt_glass) {	/* (seen through: drawn aside, put at once --
 					 * all of it again each scroll, not seen wiped) */
 		struct rect old = clip;
@@ -7037,8 +7139,6 @@ static void mount(int d)
 	dicons[2 + d].state = VS_LOOK;
 	hfs_ask(mounted, d, "m", n, NULL);
 }
-
-static struct appc *full_c;
 
 /* every 2 s, while hfsd isn't busy: disks put in (not while a game has the
  * whole screen: a look at a drive is the processor's for a moment, a
@@ -14692,6 +14792,29 @@ static void prefs_more(const char *b)
 				nt_glass = p[13] == '1';
 		}
 	}
+	{
+		const char *p = strstr(b, "saver_time=");
+		int v, k;
+
+		if (p) {
+			v = atoi_(p + 11);
+			for (k = 0; k < NSAVER_TIME; k++)
+				if (v == saver_time_secs(k)) {
+					saver_secs = v;
+					break;
+				}
+		}
+		if ((p = strstr(b, "saver_kind="))) {
+			v = atoi_(p + 11);
+			if (v >= 0 && v < NSAVER)
+				saver_kind = v;
+		}
+		if ((p = strstr(b, "mouse_speed="))) {
+			v = atoi_(p + 12);
+			if (v >= 0 && v < NMOUSE)
+				mouse_speed = v;
+		}
+	}
 #ifdef SND_PANEL
 	{
 		const char *p = strstr(b, "sound=");	/* the volume, the alert sound */
@@ -14826,6 +14949,15 @@ static int prefs_text(char *b)
 	q = put_str(put_str(q, "timezone="), tzones[tz_zone].name);	/* the time zone; */
 	q = put_str(q, tz_auto ? "\ntimeauto=1\n" : "\ntimeauto=0\n");	/* set online */
 #endif
+	q = put_str(q, "saver_time=");
+	q = put_num(q, (unsigned long)saver_secs, 0);
+	*q++ = '\n';
+	q = put_str(q, "saver_kind=");
+	q = put_num(q, (unsigned long)saver_kind, 0);
+	*q++ = '\n';
+	q = put_str(q, "mouse_speed=");
+	q = put_num(q, (unsigned long)mouse_speed, 0);
+	*q++ = '\n';
 	for (i = 0; i < 2; i++) {
 		char k[8] = "name0=";
 
@@ -15072,58 +15204,241 @@ static void desk_save(struct appc *c, const u8 *pat)
 #endif
 #endif
 
+/*
+ * ---- the screensaver ----
+ *
+ * After saver_secs of no mouse or key (0: never), a full-screen pattern
+ * takes the screen and flashes (inverting all the pixels about once a
+ * second, with moving bars/shapes) to exercise a CRT's phosphor and keep
+ * it from burning in. Any mouse move, button or key gives the desktop
+ * back at once, without passing that event on. It doesn't start over an
+ * app that owns the screen or the mouse, or while something is being
+ * dragged.
+ */
+#define SAVER_FRAME_MS	120
+
+static int saver_blocked(void)
+{
+	int blocked = cap_win || dragging || sizing || drag.active || fb != scr_fb ||
+		      saver_direct_busy() || full_c;
+	return blocked;
+}
+
+static int saver_wave(int t, int span)
+{
+	int p;
+
+	if (span <= 0)
+		return 0;
+	p = t % (span * 2);
+	if (p < 0)
+		p += span * 2;
+	return p <= span ? p : span * 2 - p;
+}
+
+static void saver_disc(int cx, int cy, int r, int color)
+{
+	int dy, rr = r * r;
+
+	for (dy = -r; dy <= r; dy++) {
+		int dx = (int)isqrt((unsigned int)(rr - dy * dy));
+
+		fill(cx - dx, cy + dy, cx + dx + 1, cy + dy + 1, color);
+	}
+}
+
+static void saver_draw(void)
+{
+	struct rect old = clip;
+	static const u8 chk[8] = { 0xf0, 0xf0, 0xf0, 0xf0, 0x0f, 0x0f, 0x0f, 0x0f };
+	int f = (int)(saver_frame & 4095);
+	int flash = (saver_frame / 8) & 1;
+	int i;
+
+	clip = R(0, 0, SW, SH);
+	switch (saver_kind) {
+	case 0: {			/* flashing bars: sliding, inverting */
+		int bar = 32, off = (f * 8) % (bar * 2), x;
+
+		fill(0, 0, SW, SH, flash ? BLACK : WHITE);
+		for (x = -off; x < SW; x += bar * 2) {
+			int x0 = max(0, x), x1 = min(SW, x + bar);
+
+			if (x1 > x0)
+				fill(x0, 0, x1, SH, flash ? WHITE : BLACK);
+		}
+		break;
+	}
+	case 1: {			/* a big ball bouncing around */
+		int r = min(SW, SH) / 8;
+		int bx = r + saver_wave(f * 4, SW - 2 * r);
+		int by = r + saver_wave(f * 3, SH - 2 * r);
+
+		fill(0, 0, SW, SH, flash ? BLACK : WHITE);
+		saver_disc(bx, by, r, flash ? WHITE : BLACK);
+		break;
+	}
+	case 2: {			/* drifting stars, the sky flashing light/dark */
+		int fg = flash ? BLACK : WHITE;
+
+		fill(0, 0, SW, SH, flash ? WHITE : BLACK);
+		for (i = 0; i < 48; i++) {
+			int x = (i * 83 + f * (1 + (i & 3))) % (SW + 8) - 4;
+			int y = (i * 53 + (i >> 1) * 29 + f * ((i & 1) ? 1 : 0)) % SH;
+			int sz = (i & 7) == 0 ? 3 : 2;
+
+			fill(x, y, x + sz, y + sz, fg);
+		}
+		break;
+	}
+	default: {			/* a moving checkerboard, inverting */
+		fill_pat = chk;
+		fill_ox = f * 2;
+		fill_oy = f;
+		fill(0, 0, SW, SH, PAT);
+		if (flash)
+			fill(0, 0, SW, SH, INVERT);
+		break;
+	}
+	}
+	clip = old;
+}
+
+static void saver_start(void)
+{
+	if (open_menu >= 0)
+		close_menu();
+#ifdef SND_PANEL
+	if (VOL_UP)
+		vol_hide();
+#endif
+	saver_on = 1;
+	saver_frame = 0;
+	saver_last = now_ms();
+	saver_next = saver_last + SAVER_FRAME_MS;
+	ptr_hide();
+	saver_draw();
+}
+
+static void saver_stop(void)
+{
+	if (!saver_on)
+		return;
+	saver_on = 0;
+	saver_last = now_ms();
+	repaint(R(0, 0, SW, SH));
+	ptr_show();
+}
+
+static void saver_touch(void)
+{
+	saver_last = now_ms();
+}
+
+static void saver_wake(void)
+{
+	if (saver_on)
+		saver_stop();
+	else
+		saver_touch();
+}
+
+static void saver_tick(void)
+{
+	long long now = now_ms();
+
+	if (saver_on) {
+		if (now >= saver_next) {
+			saver_draw();
+			saver_next = now + SAVER_FRAME_MS;
+		}
+		return;
+	}
+	if (saver_secs <= 0 || saver_blocked())
+		return;
+	if (now - saver_last >= (long long)saver_secs * 1000)
+		saver_start();
+}
+
 #ifdef EDITOR
-/* ---- Settings: the date and time (desktop/settings.c's) ---- */
+/* ---- Settings: tabs and sections (as NugWiki's) ---- */
 
 /*
- * The date and time follow the clock until one of their parts is changed:
- * click a part (it's inverted), then the arrows beside them, the Up and
- * Down keys, or digits; Tab (or Left, Right) goes from part to part. Set
- * Clock sets the system time and the Plus's clock chip (the kernel's
- * /proc/macplus_rtc). Double-click the date or the time and it can be
- * typed instead ("11/28/2026", "10:29 PM" or "22:29"). Like Mac OS, the
- * chip keeps local time, and so does Nugget Linux. The network set's: a
- * time zone (a click, the next: the clock moved with it), and the clock set
- * from a time server while online (sntp, its UTC, made the zone's time).
+ * A sidebar of sections (Date & Time, Sound, Screensaver, Mouse, Desktop),
+ * radio choices for each and Cancel / OK at the bottom, as NugWiki's
+ * settings window: changes are staged and only kept on OK (Set Clock and
+ * the Desktop buttons act at once, as before). The date and time follow
+ * the clock until one of their parts is changed: click a part (it's
+ * inverted), then the arrows beside them, the Up and Down keys, or digits;
+ * Tab (or Left, Right) goes from part to part. Set Clock sets the system
+ * time and the Plus's clock chip (/proc/macplus_rtc). Double-click the
+ * date or the time and it can be typed instead ("11/28/2026", "10:29 PM"
+ * or "22:29"). Like Mac OS, the chip keeps local time, and so does Nugget
+ * Linux. The network set's: a time zone, and the clock set from a time
+ * server while online (sntp, its UTC, made the zone's time). The
+ * Screensaver page sets how long the screen waits before a flashing
+ * screensaver starts and which one; the Mouse page its speed.
  */
-#define ST_W	340
-#ifdef SND_PANEL
-#define ST_H	250		/* (and the time zone's, the sound's rows) */
-#define ROWZ	68		/* the time zone */
-#define ROWA	94		/* set from the Internet */
-#define MSG_Y	118		/* (what happened) */
-#define ROW3	152		/* the volume */
-#define ROW4	180		/* the alert sound */
-#define ZW	190		/* the zone's box */
-/* the zones' list, dropped under it: ZL_N shown, a scroll bar at its right */
-#define ZL_N	6
-#define ZL_RH	(font_h + 4)
-#define ZL_X	(PX - 4)
-#define ZL_Y	(ROWZ + font_h + 3)
-#define ZL_H	(ZL_N * ZL_RH + 2)
-#define ZL_SB	16
-#define SX	84		/* the sound rows' controls (past "Volume:") */
-#define VX	(SX + 40)	/* the volume's bars */
-#define AW	110		/* the alert sound's box */
-#else
-#define ST_H	140
-#define MSG_Y	74
-#endif
-#define ROW1	16
-#define ROW2	42
-#define PX	66
-#define AX	(ST_W - 34)
-#define SBTN_W	96
-#define SBTN_H	20
-#define SBTN_Y	(ST_H - 30)
+#define ST_W		440
+#define ST_H		260
+#define ST_SIDE_W	126
+#define ST_ITEM_Y0	12
+#define ST_ITEM_H	20
+#define ST_CX		140
+#define ST_BTN_W	72
+#define ST_BTN_H	20
+#define ST_BTN_Y	(ST_H - 34)
+#define ST_OK_X		(ST_W - 14 - ST_BTN_W)
+#define ST_CANCEL_X	(ST_OK_X - 12 - ST_BTN_W)
+#define ST_MAX_HITS	24
+#define ST_CW		(ST_W - ST_CX - 12)
+
+#define ROW1		36
+#define ROW2		62
+#define PX		56
+#define AX		(ST_CW - 20)
+#define MSG_Y		156
+#define ROWZ		98
+#define ROWA		124
+#define ZW		190
+#define ZL_N		6
+#define ZL_RH		(font_h + 4)
+#define ZL_X		(PX - 4)
+#define ZL_Y		(ROWZ + font_h + 3)
+#define ZL_H		(ZL_N * ZL_RH + 2)
+#define ZL_SB		16
+#define SX		76
+#define VX		(SX + 40)
+#define AW		100
+#define SND_ROW3	40
+#define SND_ROW4	86
+#define SND_MSG_Y	126
+#define ACT_W		112
+#define ACT_H		20
 
 enum { P_MON, P_DAY, P_YEAR, P_HOUR, P_MIN, P_AMPM, NP };
-enum { B_NET, B_WALL, B_SET, NB, B_UP = NB, B_DOWN };
-static const int st_bx[NB] = { 12, 12 + SBTN_W + 10, ST_W - 12 - SBTN_W };
-static const char *const st_blab[NB] = { "Network...", "Wallpaper...", "Set Clock" };
+enum { PG_TIME, PG_SOUND, PG_SAVER, PG_MOUSE, PG_DESK, NPG };
+static const char *st_page_name(int i)
+{
+	switch (i) {
+	case PG_TIME: return "Date & Time";
+	case PG_SOUND: return "Sound";
+	case PG_SAVER: return "Screensaver";
+	case PG_MOUSE: return "Mouse";
+	default: return "Desktop";
+	}
+}
+enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET };
+enum { SH_PAGE, SH_WAIT, SH_STYLE, SH_MSPEED, SH_ACT };
+
 static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
 struct date { int year, mon, mday, hour, min; };	/* mon 0-11 */
+
+struct st_hit {
+	short x0, y0, x1, y1;
+	short kind, val;
+};
 
 struct settings {
 	struct date t;			/* what's shown */
@@ -15133,6 +15448,12 @@ struct settings {
 	long long at, last_click;
 	int last_row;
 	int zopen, ztop, zsel;		/* (the zones' list: open, its first shown, the lit one) */
+	int page;
+	int vol_pick, alert_pick, tz_pick, tz_auto_pick;
+	int saver_secs_pick, saver_kind_pick, mouse_pick;
+	int held_x0, held_y0, held_x1, held_y1;
+	struct st_hit hits[ST_MAX_HITS];
+	int nhits;
 };
 
 static struct win *st_win;
@@ -15349,52 +15670,111 @@ static void st_part(struct settings *s, int i, char *o)
 	}
 }
 
+static int st_row_h(void) { return font_h + 2; }
+
+static void st_record(struct settings *s, int x0, int y0, int x1, int y1, int kind, int val)
+{
+	struct st_hit *h;
+
+	if (s->nhits >= ST_MAX_HITS)
+		return;
+	h = &s->hits[s->nhits++];
+	h->x0 = (short)x0;
+	h->y0 = (short)y0;
+	h->x1 = (short)x1;
+	h->y1 = (short)y1;
+	h->kind = (short)kind;
+	h->val = (short)val;
+}
+
 static void st_row(struct win *w, int y, int first, int last, const char *sep)
 {
 	struct settings *s = w->data;
 	char p[8];
-	int x = PX, i;
+	int x = PX, i, ox = w->x + ST_CX, oy = w->y;
 
 	for (i = first; i <= last; i++) {
 		st_part(s, i, p);
-		s->px[i] = x - 2;
+		s->px[i] = ST_CX + x - 2;
 		s->pw[i] = str_w(p) + 4;
 		if (i == s->sel)
-			fill(w->x + s->px[i], w->y + y - 1, w->x + s->px[i] + s->pw[i], w->y + y - 1 + font_h + 2, BLACK);
-		text(w->x + x, w->y + y, p, i == s->sel ? WHITE : BLACK);
+			fill(w->x + s->px[i], oy + y - 1, w->x + s->px[i] + s->pw[i],
+			     oy + y - 1 + font_h + 2, BLACK);
+		text(ox + x, oy + y, p, i == s->sel ? WHITE : BLACK);
 		x += str_w(p) + 2;
 		if (i < last) {
 			const char *q = i == P_MIN ? " " : sep;
 
-			text(w->x + x + 2, w->y + y, q, BLACK);
+			text(ox + x + 2, oy + y, q, BLACK);
 			x += str_w(q) + 6;
 		}
 	}
 }
 
-static void st_draw(struct win *w, struct rect r)
+static void st_heading(struct win *w, int lx, int ly, const char *lab)
+{
+	text(w->x + ST_CX + lx, w->y + ly, lab, BLACK);
+}
+
+static void st_radio(struct win *w, int lx, int ly, int on, const char *lab, int kind, int val)
 {
 	struct settings *s = w->data;
-	int i, up, x0 = w->x, y0 = w->y;
+	int x = w->x + ST_CX + lx, y = w->y + ly, tw = str_w(lab);
 
-	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	text(x0 + 12, y0 + ROW1, "Date:", BLACK);
-	text(x0 + 12, y0 + ROW2, "Time:", BLACK);
+	rect(x, y + 1, 12, 12, BLACK);
+	if (on)
+		fill(x + 3, y + 4, x + 9, y + 10, BLACK);
+	text(x + 20, y + 1, lab, BLACK);
+	st_record(s, ST_CX + lx - 4, ly, ST_CX + lx + 20 + tw + 4, ly + st_row_h(), kind, val);
+}
+
+static void st_action(struct win *w, int lx, int ly, const char *lab, int on, int act)
+{
+	struct settings *s = w->data;
+	int x = w->x + ST_CX + lx, y = w->y + ly, tw = str_w(lab);
+
+	fill(x, y, x + ACT_W, y + ACT_H, on ? BLACK : WHITE);
+	rect(x, y, ACT_W, ACT_H, BLACK);
+	text(x + (ACT_W - tw) / 2, y + (ACT_H - font_h) / 2, lab, on ? WHITE : BLACK);
+	st_record(s, ST_CX + lx, ly, ST_CX + lx + ACT_W, ly + ACT_H, SH_ACT, act);
+}
+
+static void st_draw_btn(struct win *w, int which, int on)
+{
+	int x = w->x + (which ? ST_OK_X : ST_CANCEL_X), y = w->y + ST_BTN_Y;
+	const char *lab = which ? "OK" : "Cancel";
+	int tw = str_w(lab);
+
+	fill(x - 2, y - 2, x + ST_BTN_W + 2, y + ST_BTN_H + 2, WHITE);
+	fill(x, y, x + ST_BTN_W, y + ST_BTN_H, on ? BLACK : WHITE);
+	rect(x, y, ST_BTN_W, ST_BTN_H, BLACK);
+	if (which)
+		rect(x - 1, y - 1, ST_BTN_W + 2, ST_BTN_H + 2, BLACK);
+	text(x + (ST_BTN_W - tw) / 2, y + (ST_BTN_H - font_h) / 2, lab, on ? WHITE : BLACK);
+}
+
+static void st_draw_time(struct win *w)
+{
+	struct settings *s = w->data;
+	int i, up, x0 = w->x + ST_CX, y0 = w->y;
+
+	text(x0, y0 + ROW1, "Date:", BLACK);
+	text(x0, y0 + ROW2, "Time:", BLACK);
 	for (i = 1; i <= 2; i++) {
 		int y = i == 1 ? ROW1 : ROW2;
 
 		if (s->editing == i) {		/* typed into, as a field */
 			rect(x0 + PX - 4, y0 + y - 3, AX - PX - 8, font_h + 6, BLACK);
 			text(x0 + PX, y0 + y, s->ebuf, BLACK);
-			fill(x0 + PX + str_w(s->ebuf), y0 + y - 1, x0 + PX + str_w(s->ebuf) + 1, y0 + y - 1 + font_h,
-			     BLACK);
+			fill(x0 + PX + str_w(s->ebuf), y0 + y - 1, x0 + PX + str_w(s->ebuf) + 1,
+			     y0 + y - 1 + font_h, BLACK);
 		} else if (i == 1)
 			st_row(w, ROW1, P_MON, P_YEAR, "/");
 		else
 			st_row(w, ROW2, P_HOUR, P_AMPM, ":");
 	}
 	for (up = 1; up >= 0; up--) {		/* the arrows: one up, one down */
-		int by = up ? ROW1 - 4 : ROW1 + 19, on = s->held == (up ? B_UP : B_DOWN), k;
+		int by = up ? ROW1 - 4 : ROW1 + 19, on = s->held == (up ? H_UP : H_DOWN), k;
 
 		fill(x0 + AX, y0 + by, x0 + AX + 20, y0 + by + 21, on ? BLACK : WHITE);
 		rect(x0 + AX, y0 + by, 20, 21, BLACK);
@@ -15404,48 +15784,29 @@ static void st_draw(struct win *w, struct rect r)
 			fill(x0 + AX + 10 - k, y0 + y, x0 + AX + 11 + k, y0 + y + 1, on ? WHITE : BLACK);
 		}
 	}
-	text(x0 + 12, y0 + MSG_Y, s->msg, BLACK);
+	text(x0, y0 + MSG_Y, s->msg, BLACK);
 #ifdef SND_PANEL
-	/* the time zone: its name in a box, a click the next one; and set
-	 * online, or not */
-	text(x0 + 12, y0 + ROWZ, "Zone:", BLACK);
+	/* the time zone: its name in a box, a click: a list, under it; and
+	 * set online, or not */
+	text(x0, y0 + ROWZ, "Zone:", BLACK);
 	fill(x0 + PX - 4, y0 + ROWZ - 3, x0 + PX - 4 + ZW, y0 + ROWZ + font_h + 3, WHITE);
 	rect(x0 + PX - 4, y0 + ROWZ - 3, ZW, font_h + 6, BLACK);
-	text(x0 + PX + 4, y0 + ROWZ, tzones[tz_zone].name, BLACK);
-	for (i = 0; i < 5; i++)			/* (its triangle: a list, under it) */
+	text(x0 + PX + 4, y0 + ROWZ, tzones[s->tz_pick].name, BLACK);
+	for (i = 0; i < 5; i++)
 		fill(x0 + PX - 4 + ZW - 16 + i, y0 + ROWZ + 3 + i, x0 + PX - 4 + ZW - 7 - i,
 		     y0 + ROWZ + 4 + i, BLACK);
-	fill(x0 + 12, y0 + ROWA + 1, x0 + 23, y0 + ROWA + 12, WHITE);
-	rect(x0 + 12, y0 + ROWA + 1, 11, 11, BLACK);
-	if (tz_auto) {			/* (a cross, as the Mac's check box) */
+	fill(x0, y0 + ROWA + 1, x0 + 11, y0 + ROWA + 12, WHITE);
+	rect(x0, y0 + ROWA + 1, 11, 11, BLACK);
+	if (s->tz_auto_pick) {		/* (a cross, as the Mac's check box) */
 		int k;
 
 		for (k = 0; k < 9; k++) {
-			fill(x0 + 13 + k, y0 + ROWA + 2 + k, x0 + 14 + k, y0 + ROWA + 3 + k, BLACK);
-			fill(x0 + 21 - k, y0 + ROWA + 2 + k, x0 + 22 - k, y0 + ROWA + 3 + k, BLACK);
+			fill(x0 + 1 + k, y0 + ROWA + 2 + k, x0 + 2 + k, y0 + ROWA + 3 + k, BLACK);
+			fill(x0 + 9 - k, y0 + ROWA + 2 + k, x0 + 10 - k, y0 + ROWA + 3 + k, BLACK);
 		}
 	}
-	text(x0 + 30, y0 + ROWA, "Set the clock from the Internet", BLACK);
-	/* the volume: Off, and seven bars rising, those up to it black */
-	text(x0 + 12, y0 + ROW3, "Volume:", BLACK);
-	fill(x0 + SX - 2, y0 + ROW3 - 2, x0 + SX + 28, y0 + ROW3 + font_h + 2, snd_vol ? WHITE : BLACK);
-	rect(x0 + SX - 2, y0 + ROW3 - 2, 30, font_h + 4, BLACK);
-	text(x0 + SX + 13 - str_w("Off") / 2, y0 + ROW3, "Off", snd_vol ? BLACK : WHITE);
-	for (i = 1; i <= 7; i++) {
-		int bx = x0 + VX + (i - 1) * 20, bh = 4 + i * 2, by = y0 + ROW3 + font_h + 1 - bh;
-
-		fill(bx, by, bx + 14, by + bh, i <= snd_vol ? BLACK : WHITE);
-		rect(bx, by, 14, bh, BLACK);
-	}
-	/* the alert sound: its name in a box, a click the next one */
-	text(x0 + 12, y0 + ROW4, "Alert:", BLACK);
-	fill(x0 + SX - 2, y0 + ROW4 - 3, x0 + SX - 2 + AW, y0 + ROW4 + font_h + 3, WHITE);
-	rect(x0 + SX - 2, y0 + ROW4 - 3, AW, font_h + 6, BLACK);
-	text(x0 + SX + 6, y0 + ROW4, alert_names[snd_alert], BLACK);
-	text(x0 + SX - 2 + AW + 8, y0 + ROW4, "(click: the next)", BLACK);
-#endif
-#ifdef SND_PANEL
-	if (s->zopen) {				/* the zones' list, over what's under it */
+	text(x0 + 18, y0 + ROWA, "Set the clock from the Internet", BLACK);
+	if (s->zopen) {			/* the zones' list, over what's under it */
 		int lx = x0 + ZL_X, ly = y0 + ZL_Y, sx = lx + ZW - ZL_SB, k;
 		int track = ZL_H - 2 * ZL_SB, th = track * ZL_N / NTZ;
 		int ty = ly + ZL_SB + (track - th) * s->ztop / (NTZ - ZL_N);
@@ -15473,18 +15834,125 @@ static void st_draw(struct win *w, struct rect r)
 		}
 	}
 #endif
-	for (i = 0; i < NB; i++) {
-		int x = x0 + st_bx[i], y = y0 + SBTN_Y;
+	st_action(w, 0, ST_BTN_Y, "Set Clock", s->held == H_SET, H_SET);
+}
 
-		fill(x, y, x + SBTN_W, y + SBTN_H, i == s->held ? BLACK : WHITE);
-		rect(x, y, SBTN_W, SBTN_H, BLACK);
-		if (i == B_SET) {
-			rect(x - 2, y - 2, SBTN_W + 4, SBTN_H + 4, BLACK);
-			rect(x - 3, y - 3, SBTN_W + 6, SBTN_H + 6, BLACK);
-		}
-		text(x + (SBTN_W - str_w(st_blab[i])) / 2, y + (SBTN_H - font_h) / 2, st_blab[i],
-		     i == s->held ? WHITE : BLACK);
+static void st_draw_sound(struct win *w)
+{
+	struct settings *s = w->data;
+	int x0 = w->x + ST_CX, y0 = w->y;
+
+#ifdef SND_PANEL
+	int i;
+
+	text(x0, y0 + SND_ROW3, "Volume:", BLACK);
+	fill(x0 + SX - 2, y0 + SND_ROW3 - 2, x0 + SX + 28, y0 + SND_ROW3 + font_h + 2,
+	     s->vol_pick ? WHITE : BLACK);
+	rect(x0 + SX - 2, y0 + SND_ROW3 - 2, 30, font_h + 4, BLACK);
+	text(x0 + SX + 13 - str_w("Off") / 2, y0 + SND_ROW3, "Off",
+	     s->vol_pick ? BLACK : WHITE);
+	for (i = 1; i <= 7; i++) {
+		int bx = x0 + VX + (i - 1) * 20, bh = 4 + i * 2, by = y0 + SND_ROW3 + font_h + 1 - bh;
+
+		fill(bx, by, bx + 14, by + bh, i <= s->vol_pick ? BLACK : WHITE);
+		rect(bx, by, 14, bh, BLACK);
 	}
+	text(x0, y0 + SND_ROW4, "Alert:", BLACK);
+	fill(x0 + SX - 2, y0 + SND_ROW4 - 3, x0 + SX - 2 + AW, y0 + SND_ROW4 + font_h + 3, WHITE);
+	rect(x0 + SX - 2, y0 + SND_ROW4 - 3, AW, font_h + 6, BLACK);
+	text(x0 + SX + 6, y0 + SND_ROW4, alert_names[s->alert_pick], BLACK);
+	text(x0 + SX - 2 + AW + 8, y0 + SND_ROW4, "(click: the next)", BLACK);
+	text(x0, y0 + SND_MSG_Y, s->msg, BLACK);
+#else
+	(void)s;
+	text(x0, y0 + 40, "No sound on this Mac.", BLACK);
+#endif
+}
+
+static void st_draw_saver(struct win *w)
+{
+	struct settings *s = w->data;
+	int i, y = 32, rh = st_row_h();
+
+	st_heading(w, 0, y, "Wait");
+	y += rh;
+	for (i = 0; i < NSAVER_TIME; i++) {
+		char lab[20];
+		int v = saver_time_secs(i);
+
+		saver_time_label(i, lab);
+		st_radio(w, 0, y, s->saver_secs_pick == v, lab, SH_WAIT, v);
+		y += rh;
+	}
+	y += 4;
+	st_heading(w, 0, y, "Screensaver");
+	y += rh;
+	for (i = 0; i < NSAVER; i++) {
+		st_radio(w, 0, y, s->saver_kind_pick == i, saver_name(i), SH_STYLE, i);
+		y += rh;
+	}
+}
+
+static void st_draw_mouse(struct win *w)
+{
+	struct settings *s = w->data;
+	int i, y = 32, rh = st_row_h();
+
+	st_heading(w, 0, y, "Mouse speed");
+	y += rh;
+	for (i = 0; i < NMOUSE; i++) {
+		st_radio(w, 0, y, s->mouse_pick == i, mouse_speed_name(i), SH_MSPEED, i);
+		y += rh;
+	}
+}
+
+static void st_draw_desk(struct win *w)
+{
+	struct settings *s = w->data;
+	int y = 32, rh = st_row_h();
+
+	st_heading(w, 0, y, "Wallpaper");
+	y += rh + 2;
+	st_action(w, 0, y, "Wallpaper...", s->held == H_WALL, H_WALL);
+	y += ACT_H + 12;
+	st_heading(w, 0, y, "Network");
+	y += rh + 2;
+	st_action(w, 0, y, "Network...", s->held == H_NET, H_NET);
+}
+
+static void st_draw(struct win *w, struct rect r)
+{
+	struct settings *s = w->data;
+	int i, x0 = w->x, y0 = w->y;
+	const char *name;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	s->nhits = 0;
+	for (i = 0; i < NPG; i++) {
+		int y = ST_ITEM_Y0 + i * ST_ITEM_H;
+
+		if (i == s->page) {
+			fill(x0 + 4, y0 + y, x0 + ST_SIDE_W - 4, y0 + y + ST_ITEM_H - 2, BLACK);
+			text(x0 + 12, y0 + y + 3, st_page_name(i), WHITE);
+		} else {
+			text(x0 + 12, y0 + y + 3, st_page_name(i), BLACK);
+		}
+		st_record(s, 0, y, ST_SIDE_W, y + ST_ITEM_H, SH_PAGE, i);
+	}
+	fill(x0 + ST_SIDE_W, y0, x0 + ST_SIDE_W + 1, y0 + ST_H, BLACK);
+	name = st_page_name(s->page);
+	text(x0 + ST_CX, y0 + 8, name, BLACK);
+	text(x0 + ST_CX + 1, y0 + 8, name, BLACK);
+	fill(x0 + ST_CX, y0 + 24, x0 + ST_W - 12, y0 + 25, BLACK);
+	switch (s->page) {
+	case PG_TIME: st_draw_time(w); break;
+	case PG_SOUND: st_draw_sound(w); break;
+	case PG_SAVER: st_draw_saver(w); break;
+	case PG_MOUSE: st_draw_mouse(w); break;
+	default: st_draw_desk(w); break;
+	}
+	st_draw_btn(w, 0, s->held == H_CANCEL);
+	st_draw_btn(w, 1, s->held == H_OK);
 }
 
 static void st_step(struct settings *s, int d)
@@ -15642,48 +16110,75 @@ static int st_in(int x, int y, int bx, int by, int bw, int bh)
 static void wallpaper(void);
 static void network(void);
 
-#ifdef SND_PANEL
-/* a zone chosen: the clock moved to its time (the moment the same) */
-static void st_zone(struct settings *s, int z)
+static void st_apply(struct win *w)
 {
-	if (z == tz_zone)
+	struct settings *s = w->data;
+
+	if (s->editing && !st_commit(s)) {
+		win_redraw(w);
 		return;
-	tz_set(z);
-	s->edited = 0;
-	s->sel = -1;
-	date_of(time(NULL), &s->t);
-	strcpy(s->msg, "The clock is moved to the zone's time.");
-	prefs_save();
-}
+	}
+	if (s->edited) {		/* (Set Clock's: the date and time changed) */
+		st_set_clock(s);
+		if (s->edited) {
+			win_redraw(w);
+			return;
+		}
+	}
+#ifdef SND_PANEL
+	if (s->vol_pick != snd_vol) {
+		snd_set_vol(s->vol_pick);
+		vol_tick();
+	}
+	if (s->alert_pick != snd_alert)
+		snd_alert = s->alert_pick;
+	if (s->tz_pick != tz_zone)
+		tz_set(s->tz_pick);
+	if (s->tz_auto_pick != tz_auto) {
+		tz_auto = s->tz_auto_pick;
+		if (tz_auto && net_up()) {
+			sntp_next = 0;
+			sntp_start();
+		}
+	}
 #endif
+	if (s->saver_secs_pick != saver_secs)
+		saver_secs = s->saver_secs_pick;
+	if (s->saver_kind_pick != saver_kind)
+		saver_kind = s->saver_kind_pick;
+	if (s->mouse_pick != mouse_speed) {
+		mouse_speed = s->mouse_pick;
+		mouse_speed_apply();
+	}
+	saver_touch();
+	prefs_save();
+	win_close(w);
+}
 
 static void st_click(struct win *w, int x, int y, int dbl)
 {
 	struct settings *s = w->data;
-	int i, row = st_in(x, y, PX - 4, ROW1 - 3, AX - PX - 8, font_h + 6) ? 1 :
-		     st_in(x, y, PX - 4, ROW2 - 3, AX - PX - 8, font_h + 6) ? 2 : 0;
+	int i, lx = x - ST_CX;
 
-	/* a double-click on the date or the time: typed */
-	if (row && !s->editing && row == s->last_row && now_ms() - s->last_click < 500) {
-		st_begin_edit(s, row);
-		s->last_row = 0;
-		win_redraw(w);
-		return;
-	}
-	s->last_row = row;
-	s->last_click = now_ms();
 #ifdef SND_PANEL
-	if (s->zopen) {				/* the zones' list: a zone, its scroll bar */
+	if (s->page == PG_TIME && s->zopen) {	/* the zones' list: a zone, its scroll bar */
 		int sx = ZL_X + ZW - ZL_SB, track = ZL_H - 2 * ZL_SB, th = track * ZL_N / NTZ;
 		int ty = ZL_Y + ZL_SB + (track - th) * s->ztop / (NTZ - ZL_N);
 
-		if (st_in(x, y, ZL_X, ZL_Y, ZW - ZL_SB, ZL_H)) {
+		if (st_in(lx, y, ZL_X, ZL_Y, ZW - ZL_SB, ZL_H)) {
 			int k = (y - ZL_Y - 1) / ZL_RH;
 
-			if (k >= 0 && k < ZL_N)
-				st_zone(s, s->ztop + k);
+			if (k >= 0 && k < ZL_N) {
+				int z = s->ztop + k;
+
+				if (z < NTZ) {
+					s->tz_pick = z;
+					s->zsel = z;
+					s->msg[0] = 0;
+				}
+			}
 			s->zopen = 0;
-		} else if (st_in(x, y, sx, ZL_Y, ZL_SB, ZL_H)) {
+		} else if (st_in(lx, y, sx, ZL_Y, ZL_SB, ZL_H)) {
 			s->ztop += y < ZL_Y + ZL_SB ? -1 : y >= ZL_Y + ZL_H - ZL_SB ? 1 :
 				   y < ty ? -ZL_N : y >= ty + th ? ZL_N : 0;
 			s->ztop = s->ztop < 0 ? 0 : s->ztop > NTZ - ZL_N ? NTZ - ZL_N : s->ztop;
@@ -15692,67 +16187,146 @@ static void st_click(struct win *w, int x, int y, int dbl)
 		win_redraw(w);
 		return;
 	}
-	if (st_in(x, y, PX - 4, ROWZ - 3, ZW, font_h + 6)) {	/* the zones' list, dropped */
-		s->zopen = 1;
-		s->zsel = tz_zone;
-		s->ztop = tz_zone - ZL_N / 2;
-		s->ztop = s->ztop < 0 ? 0 : s->ztop > NTZ - ZL_N ? NTZ - ZL_N : s->ztop;
-		win_redraw(w);
-		return;
-	}
-	if (st_in(x, y, 10, ROWA - 2, 30 + str_w("Set the clock from the Internet"), font_h + 4)) {
-		tz_auto = !tz_auto;
-		s->msg[0] = 0;
-		if (tz_auto) {
-			if (net_up()) {
-				sntp_next = 0;
-				sntp_start();
-			} else
-				strcpy(s->msg, "Once connected to the network, it's set.");
-		}
-		prefs_save();
-		win_redraw(w);
-		return;
-	}
-	if (st_in(x, y, SX - 2, ROW3 - 4, 30, font_h + 8) || st_in(x, y, VX - 3, ROW3 - 4, 7 * 20, font_h + 8)) {
-		int v = x < VX - 3 ? 0 : (x - VX + 3) / 20 + 1;	/* the volume: Off, or a bar */
-
-		snd_set_vol(v > 7 ? 7 : v);
-		vol_tick();
-		prefs_save();
-		win_redraw(w);
-		return;
-	}
-	if (st_in(x, y, SX - 2, ROW4 - 3, AW, font_h + 6)) {
-		snd_alert = (snd_alert + 1) % NALERT;	/* the next sound, heard */
-		alert_play(snd_alert);
-		prefs_save();
-		win_redraw(w);
-		return;
-	}
 #endif
-	for (i = 0; i < NB; i++)
-		if (st_in(x, y, st_bx[i], SBTN_Y, SBTN_W, SBTN_H))
-			s->held = i;
-	if (st_in(x, y, AX, ROW1 - 4, 20, 21))
-		s->held = B_UP;
-	else if (st_in(x, y, AX, ROW1 + 19, 20, 21))
-		s->held = B_DOWN;
-	if (s->editing && !(s->held < 0 && row == s->editing)) {
-		if (st_commit(s))	/* (a click elsewhere: what's typed is taken) */
-			s->editing = 0;
-		else {
+	if (y >= ST_BTN_Y && y < ST_BTN_Y + ST_BTN_H) {
+		if (x >= ST_CANCEL_X && x < ST_CANCEL_X + ST_BTN_W) {
+			s->held = H_CANCEL;
+			s->held_x0 = ST_CANCEL_X, s->held_y0 = ST_BTN_Y;
+			s->held_x1 = ST_CANCEL_X + ST_BTN_W, s->held_y1 = ST_BTN_Y + ST_BTN_H;
+			win_redraw(w);
+			return;
+		}
+		if (x >= ST_OK_X && x < ST_OK_X + ST_BTN_W) {
+			s->held = H_OK;
+			s->held_x0 = ST_OK_X, s->held_y0 = ST_BTN_Y;
+			s->held_x1 = ST_OK_X + ST_BTN_W, s->held_y1 = ST_BTN_Y + ST_BTN_H;
 			win_redraw(w);
 			return;
 		}
 	}
-	if (s->held < 0)
-		for (i = 0; i < NP; i++)
-			if (st_in(x, y, s->px[i], (i < P_HOUR ? ROW1 : ROW2) - 1, s->pw[i], font_h + 2)) {
-				s->sel = i;
-				s->typed = 0;
-				s->edited = 1;
+	for (i = 0; i < s->nhits; i++) {
+		struct st_hit *h = &s->hits[i];
+
+		if (!st_in(x, y, h->x0, h->y0, h->x1 - h->x0, h->y1 - h->y0))
+			continue;
+		if (h->kind == SH_ACT) {
+			if (s->editing && !st_commit(s)) {
+				win_redraw(w);
+				return;
 			}
+			s->editing = 0;
+			s->held = h->val;
+			s->held_x0 = h->x0, s->held_y0 = h->y0;
+			s->held_x1 = h->x1, s->held_y1 = h->y1;
+			win_redraw(w);
+			return;
+		}
+		if (s->editing && !st_commit(s)) {
+			win_redraw(w);
+			return;
+		}
+		s->editing = 0;
+		switch (h->kind) {
+		case SH_PAGE:
+			if (h->val >= 0 && h->val < NPG) {
+				s->page = h->val;
+				s->zopen = 0;
+				s->msg[0] = 0;
+			}
+			break;
+		case SH_WAIT:
+			s->saver_secs_pick = h->val;
+			break;
+		case SH_STYLE:
+			if (h->val >= 0 && h->val < NSAVER)
+				s->saver_kind_pick = h->val;
+			break;
+		case SH_MSPEED:
+			if (h->val >= 0 && h->val < NMOUSE)
+				s->mouse_pick = h->val;
+			break;
+		}
+		win_redraw(w);
+		return;
+	}
+	if (s->page == PG_TIME) {
+		int row = st_in(lx, y, PX - 4, ROW1 - 3, AX - PX - 8, font_h + 6) ? 1 :
+			  st_in(lx, y, PX - 4, ROW2 - 3, AX - PX - 8, font_h + 6) ? 2 : 0;
+
+		/* a double-click on the date or the time: typed */
+		if (row && !s->editing && row == s->last_row && now_ms() - s->last_click < 500) {
+			st_begin_edit(s, row);
+			s->last_row = 0;
+			win_redraw(w);
+			return;
+		}
+		s->last_row = row;
+		s->last_click = now_ms();
+#ifdef SND_PANEL
+		if (st_in(lx, y, PX - 4, ROWZ - 3, ZW, font_h + 6)) {
+			s->zopen = 1;
+			s->zsel = s->tz_pick;
+			s->ztop = s->tz_pick - ZL_N / 2;
+			s->ztop = s->ztop < 0 ? 0 : s->ztop > NTZ - ZL_N ? NTZ - ZL_N : s->ztop;
+			win_redraw(w);
+			return;
+		}
+		if (st_in(lx, y, 0, ROWA - 2, 18 + str_w("Set the clock from the Internet"),
+			  font_h + 4)) {
+			s->tz_auto_pick = !s->tz_auto_pick;
+			s->msg[0] = 0;
+			win_redraw(w);
+			return;
+		}
+#endif
+		if (st_in(lx, y, AX, ROW1 - 4, 20, 21)) {
+			s->held = H_UP;
+			s->held_x0 = ST_CX + AX, s->held_y0 = ROW1 - 4;
+			s->held_x1 = ST_CX + AX + 20, s->held_y1 = ROW1 - 4 + 21;
+		} else if (st_in(lx, y, AX, ROW1 + 19, 20, 21)) {
+			s->held = H_DOWN;
+			s->held_x0 = ST_CX + AX, s->held_y0 = ROW1 + 19;
+			s->held_x1 = ST_CX + AX + 20, s->held_y1 = ROW1 + 19 + 21;
+		}
+		if (s->editing && !(s->held < 0 && row == s->editing)) {
+			if (st_commit(s))	/* (a click elsewhere: what's typed is taken) */
+				s->editing = 0;
+			else {
+				win_redraw(w);
+				return;
+			}
+		}
+		if (s->held < 0)
+			for (i = 0; i < NP; i++)
+				if (st_in(x, y, s->px[i], (i < P_HOUR ? ROW1 : ROW2) - 1,
+					  s->pw[i], font_h + 2)) {
+					s->sel = i;
+					s->typed = 0;
+					s->edited = 1;
+				}
+		win_redraw(w);
+		return;
+	}
+#ifdef SND_PANEL
+	if (s->page == PG_SOUND) {
+		if (st_in(lx, y, SX - 2, SND_ROW3 - 4, 30, font_h + 8) ||
+		    st_in(lx, y, VX - 3, SND_ROW3 - 4, 7 * 20, font_h + 8)) {
+			int v = lx < VX - 3 ? 0 : (lx - (VX - 3)) / 20 + 1;	/* Off, or a bar */
+
+			if (v > 7)
+				v = 7;
+			s->vol_pick = v;
+			win_redraw(w);
+			return;
+		}
+		if (st_in(lx, y, SX - 2, SND_ROW4 - 3, AW, font_h + 6)) {
+			s->alert_pick = (s->alert_pick + 1) % NALERT;	/* the next sound, heard */
+			alert_play(s->alert_pick);
+			win_redraw(w);
+			return;
+		}
+	}
+#endif
 	win_redraw(w);
 }
 
@@ -15763,19 +16337,28 @@ static void st_up(struct win *w, int x, int y)
 
 	if (b < 0)
 		return;
-	s->held = -1;
+	s->held = H_NONE;
 	x -= w->x;
 	y -= w->y;
-	if (b == B_UP && st_in(x, y, AX, ROW1 - 4, 20, 21))
-		st_step(s, 1);
-	else if (b == B_DOWN && st_in(x, y, AX, ROW1 + 19, 20, 21))
-		st_step(s, -1);
-	else if (b < NB && st_in(x, y, st_bx[b], SBTN_Y, SBTN_W, SBTN_H)) {
-		if (b == B_SET)
+	if (st_in(x, y, s->held_x0, s->held_y0, s->held_x1 - s->held_x0,
+		  s->held_y1 - s->held_y0)) {
+		if (b == H_CANCEL) {
+			win_close(w);
+			return;
+		}
+		if (b == H_OK) {
+			st_apply(w);
+			return;
+		}
+		if (b == H_SET)
 			st_set_clock(s);
-		else if (b == B_WALL)
+		else if (b == H_UP)
+			st_step(s, 1);
+		else if (b == H_DOWN)
+			st_step(s, -1);
+		else if (b == H_WALL)
 			wallpaper();
-		else
+		else if (b == H_NET)
 			network();
 	}
 	if (st_win)
@@ -15791,6 +16374,15 @@ static void st_key(struct win *w, const char *k, int n)
 		ch = k[2] == 'A' ? 1001 : k[2] == 'B' ? 1002 : k[2] == 'C' ? 1003 : k[2] == 'D' ? 1004 : 0;
 	else if (n != 1)
 		return;
+	if (ch == 'W' - '@' || ch == 'Q' - '@') {
+		win_close(w);
+		return;
+	}
+	if (s->page != PG_TIME) {
+		if (ch == 033)
+			win_close(w);
+		return;
+	}
 	if (s->editing && !(ch > 0 && ch < 32 && ch != '\r' && ch != '\n' && ch != '\t' && ch != 8 &&
 			    ch != 27)) {
 		int l = strlen(s->ebuf);
@@ -15813,10 +16405,6 @@ static void st_key(struct win *w, const char *k, int n)
 		win_redraw(w);
 		return;
 	}
-	if (ch == 'W' - '@' || ch == 'Q' - '@') {
-		win_close(w);
-		return;
-	}
 #ifdef SND_PANEL
 	if (s->zopen) {				/* the zones' list: Up, Down, Return, Escape */
 		if (ch == 1001 || ch == 1002) {
@@ -15827,7 +16415,7 @@ static void st_key(struct win *w, const char *k, int n)
 			if (s->zsel >= s->ztop + ZL_N)
 				s->ztop = s->zsel - ZL_N + 1;
 		} else if (ch == '\r' || ch == '\n') {
-			st_zone(s, s->zsel);
+			s->tz_pick = s->zsel;
 			s->zopen = 0;
 		} else if (ch == 033)
 			s->zopen = 0;
@@ -15870,7 +16458,7 @@ static void st_tick(struct win *w)
 		int m = s->t.min;
 
 		date_of(time(NULL), &s->t);
-		if (s->t.min != m)
+		if (s->t.min != m && s->page == PG_TIME)
 			win_redraw(w);
 	}
 }
@@ -15922,7 +16510,17 @@ static void settings(void)
 		return;
 	}
 	s->sel = -1;
-	s->held = -1;
+	s->held = H_NONE;
+	s->page = PG_TIME;
+#ifdef SND_PANEL
+	s->vol_pick = snd_vol;
+	s->alert_pick = snd_alert;
+	s->tz_pick = tz_zone;
+	s->tz_auto_pick = tz_auto;
+#endif
+	s->saver_secs_pick = saver_secs;
+	s->saver_kind_pick = saver_kind;
+	s->mouse_pick = mouse_speed;
 	date_of(time(NULL), &s->t);
 	s->at = now_ms();
 	w->data = s;
@@ -18299,6 +18897,8 @@ static void bar_check(void)
 	struct appc *c = front_app();
 	struct rect old = clip;
 
+	if (saver_on)
+		return;
 	if (open_menu >= 0 || (c == bar_app && (!c || c->menus_gen == bar_gen) &&
 				(c || front_term() == bar_term) &&
 				(c || bar_term || front_builtin_ops() == bar_bops)))
@@ -19571,7 +20171,6 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 
 static void app_ended(struct appc *c, int st);
 
-static struct appc *full_c;		/* (the app the screen's lent to: below) */
 static void full_off(void);
 
 static void app_gone(struct appc *c)
@@ -19705,7 +20304,6 @@ static void app_reaped(pid_t p, int st)
  * it; the reports the desktop didn't read meanwhile are dropped. Not on
  * the Plus (its kernel moves the pointer itself).
  */
-static struct win *cap_win;		/* the window whose app reads the mouse */
 /*
  * The whole screen lent to an app (NP_FULL: a game's full screen, on the
  * Plus its two screens, page flipping): the desktop draws meanwhile into
@@ -20403,6 +21001,16 @@ static void leases_check(void)
 			app_send(a->c, NE_DIRECT, a->id, f, 7, NULL, 0);
 		}
 	}
+}
+
+static int saver_direct_busy(void)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->leased)
+			return 1;
+	return 0;
 }
 
 static void app_read0(void) { app_read(&appcs[0]); }
@@ -22448,6 +23056,28 @@ static void mouse_up(void)
 
 static void pointer_to(int x, int y, int b)
 {
+	if (saver_on) {
+		saver_wake();
+		saver_suppress = 1;	/* (the event that woke it isn't sent on) */
+		ptr_set(x, y);
+		if (b)
+			saver_swallow = 1;
+		if (b != button)
+			button = b;
+		return;
+	}
+	saver_touch();
+	if (saver_suppress || saver_swallow) {
+		ptr_set(x, y);
+		if (b != button) {
+			button = b;
+			if (b)
+				saver_swallow = 1;
+			else
+				saver_swallow = 0;
+		}
+		return;
+	}
 	if (x != mx || y != my) {
 		ptr_set(x, y);
 		mouse_moved();
@@ -22649,6 +23279,14 @@ static void keys_to_front(const char *s, int n)
 {
 	struct win *f = front();
 
+	if (saver_on) {
+		saver_wake();		/* (a key wakes it, and isn't sent on) */
+		saver_suppress = 1;
+		return;
+	}
+	if (saver_suppress)
+		return;
+	saver_touch();
 	if (open_menu >= 0)
 		return;
 #ifdef APPMENUS
@@ -22838,6 +23476,7 @@ int main(int argc, char **argv)
 	ptr_show();
 	tl("painted", 0);
 	script_at = now_ms();
+	saver_last = now_ms();
 
 	while (!quit) {
 		fd_set rd;
@@ -22955,6 +23594,25 @@ int main(int argc, char **argv)
 			tv.tv_sec = 0;
 			tv.tv_usec = 100000;
 		}
+		if (saver_on) {		/* (the next frame: soon) */
+			long long d = saver_next - now_ms();
+
+			if (d < 1)
+				d = 1;
+			if (d < 1000 && (tv.tv_sec || tv.tv_usec > (int)(d * 1000))) {
+				tv.tv_sec = 0;
+				tv.tv_usec = (int)(d * 1000);
+			}
+		} else if (saver_secs > 0) {	/* (when it's due to start) */
+			long long d = (long long)saver_secs * 1000 - (now_ms() - saver_last);
+
+			if (d < 1)
+				d = 1;
+			if (d < 1000 && (tv.tv_sec || tv.tv_usec > (int)(d * 1000))) {
+				tv.tv_sec = 0;
+				tv.tv_usec = (int)(d * 1000);
+			}
+		}
 		n = poll_set(maxfd, &rd, &tv);
 		loop_ms = now_ms();
 		{	/* (a second of nothing: a menu drawn ahead) */
@@ -23006,8 +23664,8 @@ int main(int argc, char **argv)
 						x = mx, y = my;
 						moved = 0;
 					}
-					x += (signed char)mbuf[1];
-					y -= (signed char)mbuf[2];
+					x += mouse_step((signed char)mbuf[1], &mouse_remx);
+					y -= mouse_step((signed char)mbuf[2], &mouse_remy);
 #ifdef MACPLUS
 					if (kc)		/* (the kernel's moved it already) */
 						x = kc->x, y = kc->y;
@@ -23078,10 +23736,12 @@ int main(int argc, char **argv)
 #endif
 			}
 		}
+		saver_tick();
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops->tick)
 				wins[i]->ops->tick(wins[i]);
 		script_step();
+		saver_suppress = 0;
 #ifdef FINDER
 		ren_tick();
 #endif
@@ -23122,6 +23782,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 #endif
+	if (saver_on)
+		saver_stop();
 	while (nwins)
 		win_close(wins[nwins - 1]);
 	apps_stop();
