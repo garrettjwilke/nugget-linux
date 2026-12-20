@@ -15709,6 +15709,601 @@ static void saver_tick(void)
 		saver_start();
 }
 
+/* ---- NugLaunch: the app launcher (Command-Space) ---- */
+
+/*
+ * A small box at the top of the screen (no title bar, not moved or sized):
+ * type part of an app's name and press Return to start it (or bring it to
+ * the front); Up and Down pick among the matches, Escape or a click outside
+ * closes it. With nothing typed, the running apps are listed (the same list
+ * the triangle menu has), and Return brings the chosen one forward.
+ *
+ * Apps come from the same index the Apps menu uses (app_list, or /apps'
+ * .apps.idx on the Home image), cached while the box is open; typing only
+ * filters and sorts that list, never touches a disk. Matches are case-
+ * insensitive substrings ("wiki" finds "NugWiki"). Those with the most
+ * launches come first, ties alphabetically, so the first few letters pick
+ * the alphabetically first app until another one is used more. Counts are
+ * kept in ~/.config/nugdesk/nuglaunch, separate from the desktop's prefs.
+ */
+#define NGL_W		360
+#define NGL_ROWS	7
+#define NGL_QMAX	44
+#define NGL_MAX		64
+#define NGL_MAXUSE	64
+#define NGL_CFG		"/root/.config/nugdesk/nuglaunch"
+#define NGL_TMP		"/root/.config/nugdesk/nuglaunch.tmp"
+#define NGL_CFG_MAX	4096
+
+enum { NGL_APP, NGL_SDK, NGL_PF };
+
+struct ngl_ent {
+	char name[32];
+	u8 kind, arg;
+	u16 uses;
+};
+
+struct ngl_use {
+	char name[32];
+	u16 count;
+};
+
+struct ngl_launch {
+	char query[NGL_QMAX + 1];
+	int qlen, sel, top;
+	struct ngl_ent ent[NGL_MAX];
+	int nent;
+	int res[NGL_MAX];
+	int nres;
+	struct win *run[MAXWIN];
+	char runlab[MAXWIN][32];
+	struct ngl_use use[NGL_MAXUSE];
+	int nuses;
+};
+
+static int ngl_list_y(void)
+{
+	return 7 + font_h + 4 + 1 + 4;
+}
+
+static int ngl_height(void)
+{
+	return 2 + ngl_list_y() + NGL_ROWS * (font_h + 3) + 4;
+}
+
+static int ngl_use_get(struct ngl_launch *d, const char *name)
+{
+	int i;
+
+	for (i = 0; i < d->nuses; i++)
+		if (!strcasecmp(d->use[i].name, name))
+			return d->use[i].count;
+	return 0;
+}
+
+static void ngl_uses_load(struct ngl_launch *d)
+{
+	char *b, *p;
+	int fd, n;
+
+	d->nuses = 0;
+	fd = open(NGL_CFG, O_RDONLY);
+	if (fd < 0)
+		return;
+	if (!(b = malloc(NGL_CFG_MAX))) {
+		close(fd);
+		return;
+	}
+	n = read(fd, b, NGL_CFG_MAX - 1);
+	close(fd);
+	b[n > 0 ? n : 0] = 0;
+	for (p = b; *p;) {
+		unsigned long c = 0;
+		char nm[32];
+		int k = 0, i, any = 0;
+
+		while (*p == '\n' || *p == '\r')
+			p++;
+		if (!*p)
+			break;
+		while (*p >= '0' && *p <= '9') {
+			c = c * 10 + (*p++ - '0');
+			if (c > 65535)
+				c = 65535;
+			any = 1;
+		}
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!any) {
+			while (*p && *p != '\n')
+				p++;
+			continue;
+		}
+		while (*p && *p != '\n' && *p != '\r' && k < (int)sizeof(nm) - 1)
+			nm[k++] = *p++;
+		while (*p && *p != '\n')
+			p++;
+		if (*p == '\n')
+			p++;
+		nm[k] = 0;
+		if (!k)
+			continue;
+		for (i = 0; i < d->nuses; i++)
+			if (!strcasecmp(d->use[i].name, nm)) {
+				unsigned long v = d->use[i].count + c;
+
+				d->use[i].count = (u16)(v > 65535 ? 65535 : v);
+				break;
+			}
+		if (i == d->nuses && d->nuses < NGL_MAXUSE) {
+			strcpy(d->use[d->nuses].name, nm);
+			d->use[d->nuses].count = (u16)c;
+			d->nuses++;
+		}
+	}
+	free(b);
+}
+
+static int ngl_write_all(int fd, const char *b, int n)
+{
+	int off = 0;
+
+	while (off < n) {
+		int k = write(fd, b + off, n - off);
+
+		if (k <= 0)
+			return -1;
+		off += k;
+	}
+	return 0;
+}
+
+static void ngl_uses_save(struct ngl_launch *d)
+{
+	char *b = malloc(NGL_CFG_MAX), *q;
+	int fd, i;
+
+	if (!b)
+		return;
+	q = b;
+	for (i = 0; i < d->nuses; i++) {
+		const char *nm = d->use[i].name;
+		int k;
+
+		if (!*nm || !d->use[i].count)
+			continue;
+		q = put_num(q, d->use[i].count, 0);
+		*q++ = '\t';
+		for (k = 0; nm[k] && q - b < NGL_CFG_MAX - 3; k++)
+			*q++ = nm[k];
+		*q++ = '\n';
+	}
+	home_cfg_dir();
+	fd = open(NGL_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		if (ngl_write_all(fd, b, q - b) == 0) {
+			fsync(fd);
+			close(fd);
+			rename(NGL_TMP, NGL_CFG);
+		} else {
+			close(fd);
+			unlink(NGL_TMP);
+		}
+	}
+	free(b);
+}
+
+/* one more launch of name (the most-used sort's count) */
+static void ngl_use_bump(struct ngl_launch *d, const char *name)
+{
+	int i, slot = -1;
+
+	for (i = 0; i < d->nuses; i++)
+		if (!strcasecmp(d->use[i].name, name)) {
+			slot = i;
+			break;
+		}
+	if (slot < 0) {
+		if (d->nuses < NGL_MAXUSE)
+			slot = d->nuses++;
+		else {				/* (full: replace the least used) */
+			slot = 0;
+			for (i = 1; i < d->nuses; i++)
+				if (d->use[i].count < d->use[slot].count)
+					slot = i;
+			if (d->use[slot].count > 1)
+				slot = -1;
+		}
+		if (slot < 0)
+			return;
+		strncpy(d->use[slot].name, name, sizeof(d->use[slot].name) - 1);
+		d->use[slot].name[sizeof(d->use[slot].name) - 1] = 0;
+		d->use[slot].count = 0;
+	}
+	if (d->use[slot].count < 65535)
+		d->use[slot].count++;
+	ngl_uses_save(d);
+}
+
+/* Settings' Desktop page: forget NugLaunch's launch counts */
+static void nuglaunch_reset(void)
+{
+	unlink(NGL_CFG);
+	unlink(NGL_TMP);
+}
+
+static void ngl_add(struct ngl_launch *d, const char *name, int kind, int arg)
+{
+	int i;
+	struct ngl_ent *e;
+
+	if (!name || !*name || d->nent >= NGL_MAX)
+		return;
+	for (i = 0; i < d->nent; i++)
+		if (!strcasecmp(d->ent[i].name, name))
+			return;
+	e = &d->ent[d->nent++];
+	strncpy(e->name, name, sizeof(e->name) - 1);
+	e->name[sizeof(e->name) - 1] = 0;
+	e->kind = (u8)kind;
+	e->arg = (u8)arg;
+	e->uses = 0;
+}
+
+#ifdef APPDISK
+static void pf_app_open(const char *name);
+#endif
+
+static void ngl_index_build(struct ngl_launch *d)
+{
+	int i, j;
+
+	d->nent = 0;
+	ngl_uses_load(d);
+#ifdef NO_HFS
+	sdk_scan();
+	if (dicons[APPS_VOL].state == VS_UNIX && nsdk > 0) {
+		for (i = 0; i < nsdk; i++)
+			if (!sdk_hidden[i])
+				ngl_add(d, sdk_names[i], NGL_SDK, i);
+	} else {
+		for (i = 0; i < NAPPS; i++) {
+			if (!strcmp(apps[i].name, "FloppySaver") && access("/bin/floppysaver", X_OK))
+				continue;
+			ngl_add(d, apps[i].name, NGL_APP, i);
+		}
+	}
+#elif defined(APPDISK)
+	{
+		struct appent l[NAPPS + 8 + NPF_OR_0];
+		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0])));
+
+		for (i = 0; i < n; i++)
+			ngl_add(d, l[i].name, l[i].action == A_APP ? NGL_APP :
+				l[i].action == A_SDK ? NGL_SDK : NGL_PF, l[i].arg);
+	}
+#else
+	sdk_scan();
+	for (i = 0; i < NAPPS; i++) {
+		if (!strcmp(apps[i].name, "FloppySaver") && access("/bin/floppysaver", X_OK))
+			continue;
+		ngl_add(d, apps[i].name, NGL_APP, i);
+	}
+	for (i = 0; i < nsdk; i++)
+		ngl_add(d, sdk_names[i], NGL_SDK, i);
+#endif
+	/* alphabetically, so equal counts keep that order */
+	for (i = 1; i < d->nent; i++) {
+		struct ngl_ent t = d->ent[i];
+
+		for (j = i; j > 0 && strcasecmp(d->ent[j - 1].name, t.name) > 0; j--)
+			d->ent[j] = d->ent[j - 1];
+		d->ent[j] = t;
+	}
+	for (i = 0; i < d->nent; i++)
+		d->ent[i].uses = (u16)ngl_use_get(d, d->ent[i].name);
+}
+
+static int ngl_match(const char *name, const char *q)
+{
+	int i, j;
+
+	for (i = 0; name[i]; i++) {
+		for (j = 0; q[j]; j++) {
+			int a = (u8)name[i + j], b = (u8)q[j];
+
+			if (!a)
+				return 0;
+			if (a >= 'A' && a <= 'Z')
+				a += 'a' - 'A';
+			if (b >= 'A' && b <= 'Z')
+				b += 'a' - 'A';
+			if (a != b)
+				break;
+		}
+		if (!q[j])
+			return 1;
+	}
+	return 0;
+}
+
+static void ngl_filter(struct ngl_launch *d)
+{
+	int i, j;
+
+	d->nres = 0;
+	d->sel = 0;
+	d->top = 0;
+	if (!d->qlen) {
+		for (i = nwins - 1; i >= 0 && d->nres < MAXWIN; i--) {
+			struct win *w = wins[i];
+
+			if (!is_running_win(w))
+				continue;
+			d->run[d->nres] = w;
+			app_window_label(w, d->runlab[d->nres], sizeof(d->runlab[0]));
+			d->nres++;
+		}
+		return;
+	}
+	for (i = 0; i < d->nent && d->nres < NGL_MAX; i++)
+		if (ngl_match(d->ent[i].name, d->query))
+			d->res[d->nres++] = i;
+	/* stable by count: alphabetically first among the equally used */
+	for (i = 1; i < d->nres; i++) {
+		int k = d->res[i];
+		u16 u = d->ent[k].uses;
+
+		for (j = i; j > 0 && d->ent[d->res[j - 1]].uses < u; j--)
+			d->res[j] = d->res[j - 1];
+		d->res[j] = k;
+	}
+}
+
+static const char *ngl_label(struct ngl_launch *d, int i)
+{
+	return d->qlen ? d->ent[d->res[i]].name : d->runlab[i];
+}
+
+static void ngl_draw(struct win *w, struct rect r)
+{
+	struct ngl_launch *d = w->data;
+	int wx = w->x, wy = w->y, bw = w->w - 2, bh = w->h - 2;
+	int i, ly0 = wy + ngl_list_y(), rh = font_h + 3;
+	int tx = wx + 8, ty = wy + 7, sep = ty + font_h + 4;
+
+	(void)r;
+	fill(wx + 2, wy + 2, wx + w->w, wy + w->h, BLACK);
+	fill(wx, wy, wx + bw, wy + bh, WHITE);
+	rect(wx, wy, bw, bh, BLACK);
+	text(tx, ty, d->query, BLACK);
+	fill(tx + str_w(d->query), ty, tx + str_w(d->query) + 1, ty + font_h, BLACK);
+	fill(wx + 4, sep, wx + bw - 4, sep + 1, BLACK);
+	if (d->qlen && !d->nres) {
+		const char *m = "No matching apps";
+		int mw = str_w(m);
+
+		text(wx + 10, ly0 + 1, m, BLACK);
+		fill(wx + 10, ly0 + 1, wx + 10 + mw, ly0 + 1 + font_h, DIM);
+		return;
+	}
+	for (i = 0; i < NGL_ROWS && d->top + i < d->nres; i++) {
+		int ri = d->top + i, y = ly0 + i * rh, sel = ri == d->sel;
+		const char *s = ngl_label(d, ri);
+		char lb[32];
+		int n = strlen(s), k;
+
+		while (n > 1 && text_w(s, n) > bw - 20)
+			n--;
+		for (k = 0; k < n; k++)
+			lb[k] = s[k];
+		lb[n] = 0;
+		if (sel) {
+			fill(wx + 4, y, wx + bw - 4, y + rh - 1, BLACK);
+			text(wx + 10, y + (rh - font_h) / 2, lb, WHITE);
+		} else
+			text(wx + 10, y + (rh - font_h) / 2, lb, BLACK);
+	}
+}
+
+static void ngl_close_cb(struct win *w)
+{
+	free(w->data);
+}
+
+static void ngl_activate(struct win *w)
+{
+	struct ngl_launch *d = w->data;
+	int kind = 0, arg = 0;
+	struct win *tw = NULL;
+	char name[32];
+
+	if (d->sel < 0 || d->sel >= d->nres)
+		return;
+	if (!d->qlen) {
+		tw = d->run[d->sel];
+		win_close(w);
+		if (tw) {
+			int i;
+
+			for (i = 0; i < nwins && wins[i] != tw; i++)
+				;
+			if (i < nwins) {
+				if (tw->tile)
+					restore_tile(tw);
+				else
+					win_raise(tw);
+			}
+		}
+		return;
+	}
+	kind = d->ent[d->res[d->sel]].kind;
+	arg = d->ent[d->res[d->sel]].arg;
+	strcpy(name, d->ent[d->res[d->sel]].name);
+	ngl_use_bump(d, name);
+	win_close(w);
+	if (kind == NGL_APP) {
+		if (arg >= 0 && arg < NAPPS)
+			run_builtin_app(&apps[arg]);
+	}
+#ifdef APPDISK
+	else if (kind == NGL_PF) {
+		pf_app_open(pf_apps[arg]);
+	}
+#endif
+	else if (kind == NGL_SDK) {
+		sdk_run(arg);
+	}
+}
+
+static void ngl_key(struct win *w, const char *s, int n)
+{
+	struct ngl_launch *d = w->data;
+	int dirty = 0;
+
+	while (n > 0) {
+		u8 c = (u8)*s;
+
+		if (c == 033 && n >= 3 && s[1] == '[' && s[2] == 'A') {
+			if (d->nres) {
+				d->sel = d->sel > 0 ? d->sel - 1 : d->nres - 1;
+				if (d->sel < d->top)
+					d->top = d->sel;
+				if (d->sel >= d->top + NGL_ROWS)
+					d->top = d->sel - NGL_ROWS + 1;
+				dirty = 1;
+			}
+			s += 3;
+			n -= 3;
+			continue;
+		}
+		if (c == 033 && n >= 3 && s[1] == '[' && s[2] == 'B') {
+			if (d->nres) {
+				d->sel = d->sel + 1 < d->nres ? d->sel + 1 : 0;
+				if (d->sel < d->top)
+					d->top = d->sel;
+				if (d->sel >= d->top + NGL_ROWS)
+					d->top = d->sel - NGL_ROWS + 1;
+				dirty = 1;
+			}
+			s += 3;
+			n -= 3;
+			continue;
+		}
+		if (c == 033) {
+			win_close(w);
+			return;
+		}
+		if (c == '\r' || c == '\n') {
+			ngl_activate(w);
+			return;
+		}
+		if (c == '\t') {
+			if (d->nres) {
+				d->sel = d->sel + 1 < d->nres ? d->sel + 1 : 0;
+				if (d->sel < d->top)
+					d->top = d->sel;
+				if (d->sel >= d->top + NGL_ROWS)
+					d->top = d->sel - NGL_ROWS + 1;
+				dirty = 1;
+			}
+			s++;
+			n--;
+			continue;
+		}
+		if (c == 8 || c == 127) {
+			if (d->qlen) {
+				d->qlen--;
+				d->query[d->qlen] = 0;
+				ngl_filter(d);
+				dirty = 2;
+			}
+			s++;
+			n--;
+			continue;
+		}
+		if (c >= 32 && c < 127) {
+			if (d->qlen < NGL_QMAX) {
+				d->query[d->qlen++] = (char)c;
+				d->query[d->qlen] = 0;
+				ngl_filter(d);
+				dirty = 2;
+			}
+			s++;
+			n--;
+			continue;
+		}
+		s++;
+		n--;
+	}
+	if (dirty) {
+		if (dirty == 2)
+			win_redraw_r(w, R(1, 1, w->w - 1, w->h - 1));
+		else
+			win_redraw_r(w, R(1, ngl_list_y() - 2, w->w - 1, w->h - 1));
+	}
+}
+
+static const struct win_ops ngl_ops = { ngl_draw, ngl_key, ngl_close_cb };
+
+static struct win *ngl_find(void)
+{
+	int i;
+
+	for (i = nwins - 1; i >= 0; i--)
+		if (wins[i]->ops == &ngl_ops)
+			return wins[i];
+	return NULL;
+}
+
+static void ngl_open(void)
+{
+	struct ngl_launch *d;
+	struct win *w;
+
+	if (ngl_find())
+		return;
+	d = calloc(1, sizeof(*d));
+	w = new_win(NGL_W, ngl_height(), "", &ngl_ops);
+	if (!d || !w) {
+		free(d);
+		free(w);
+		return;
+	}
+	w->data = d;
+	w->flags = WF_PLAIN | WF_NOMOVE | WF_MODAL | WF_KEYS;
+	w->x = (SW - w->w) / 2;
+	w->y = MBH + 18;
+	ngl_index_build(d);
+	ngl_filter(d);
+	win_add(w);
+}
+
+static int ngl_hotkey(const char *s, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		u8 c = (u8)s[i];
+
+		if (c == 0)				/* Command-Space (Command is Ctrl) */
+			return 1;
+		if (c == ' ' && (shift_state() & 4))	/* (Command held with Space) */
+			return 1;
+	}
+	return 0;
+}
+
+static void ngl_toggle(void)
+{
+	struct win *w = ngl_find();
+
+	if (w)
+		win_close(w);
+	else
+		ngl_open();
+}
+
 #ifdef EDITOR
 /* ---- Settings: tabs and sections (as NugWiki's) ---- */
 
@@ -15791,7 +16386,7 @@ static const char *st_page_name(int i)
 	default: return "Desktop";
 	}
 }
-enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW };
+enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW, H_NLRESET };
 enum { SH_PAGE, SH_FIELD, SH_SPUP, SH_SPDN, SH_ACT, SH_MSPEED, SH_AUTOBOOT };
 enum { NF_NONE = -1, NF_WAIT = 0, NF_PARAM = 1 };
 
@@ -16399,10 +16994,21 @@ static int st_desk_auto_y(void)
 	return 32 + (rh + 2) + ACT_H + 12 + (rh + 2) + ACT_H + 14;
 }
 
+static int st_desk_nl_y(void)
+{
+	return st_desk_auto_y() + st_row_h() + 6;
+}
+
+static int st_desk_nl_msg_y(void)
+{
+	return st_desk_nl_y() + st_row_h() + 2 + ACT_H + 5;
+}
+
 static void st_draw_desk(struct win *w)
 {
 	struct settings *s = w->data;
-	int y = 32, rh = st_row_h();
+	int x0 = w->x + ST_CX, y0 = w->y;
+	int y = 32, rh = st_row_h(), ny = st_desk_nl_y();
 
 	st_heading(w, 0, y, "Wallpaper");
 	y += rh + 2;
@@ -16413,6 +17019,9 @@ static void st_draw_desk(struct win *w)
 	st_action(w, 0, y, "Network...", s->held == H_NET, H_NET);
 	st_checkbox(w, 0, st_desk_auto_y(), s->autoboot_pick,
 		    "Boot into NugDesk on startup", SH_AUTOBOOT, 0);
+	st_heading(w, 0, ny, "NugLaunch");
+	st_action(w, 0, ny + rh + 2, "Reset NugLaunch", s->held == H_NLRESET, H_NLRESET);
+	text(x0, y0 + st_desk_nl_msg_y(), s->msg, BLACK);
 }
 
 static void st_paint(struct win *w, struct rect r)
@@ -16573,6 +17182,13 @@ static void st_rdraw_autoboot(struct win *w)
 	int y = st_desk_auto_y();
 
 	st_rdraw(w, ST_CX - 4, y - 2, ST_W, y + st_row_h() + 2);
+}
+
+static void st_rdraw_desk_nlmsg(struct win *w)
+{
+	int y = st_desk_nl_msg_y();
+
+	st_rdraw(w, ST_CX - 2, y - 2, ST_W, y + font_h + 4);
 }
 
 static void st_rdraw_snd_row(struct win *w, int y)
@@ -17135,6 +17751,10 @@ static void st_up(struct win *w, int x, int y)
 		else if (b == H_PREVIEW)
 			saver_start_preview(s->saver_kind_pick,
 					    s->cfg_pick[s->saver_kind_pick]);
+		else if (b == H_NLRESET) {
+			nuglaunch_reset();
+			strcpy(s->msg, "NugLaunch preferences reset.");
+		}
 	}
 	if (st_win) {
 		if (b == H_UP || b == H_DOWN) {
@@ -17144,6 +17764,8 @@ static void st_up(struct win *w, int x, int y)
 			st_rdraw_held(w, s);
 			if (b == H_SET)
 				st_rdraw_msg(w);
+			else if (b == H_NLRESET)
+				st_rdraw_desk_nlmsg(w);
 		}
 	}
 }
@@ -23494,6 +24116,15 @@ static void mouse_down(void)
 	struct win *m = modal();
 	int i, t;
 
+	{
+		struct win *nw = ngl_find();
+
+		if (nw) {
+			if (!r_in(w_outer(nw), mx, my))
+				win_close(nw);
+			return;		/* (a click outside closes it, and goes no further) */
+		}
+	}
 #ifdef FINDER
 	ren.pend = 0;
 	if (ren.on) {
@@ -24171,6 +24802,12 @@ static void keys_to_front(const char *s, int n)
 	if (saver_suppress)
 		return;
 	saver_touch();
+	if (ngl_hotkey(s, n)) {
+		if (open_menu >= 0)
+			close_menu();
+		ngl_toggle();
+		return;
+	}
 	if (open_menu >= 0)
 		return;
 #ifdef APPMENUS

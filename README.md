@@ -73,6 +73,12 @@ the screen. It has:
   multiple instances with `NUG_MULTI`
 - the triangle menu lists the currently running apps above Empty Trash, so
   picking one brings its window to the front
+- NugLaunch: Command-Space opens a small box at the top to launch an app by
+  typing part of its name (Enter starts the top match; Up and Down choose
+  another; Escape or a click outside closes it). With nothing typed it lists
+  the running apps, as the triangle menu does, and Enter switches to the chosen
+  one. The most-used apps come first (ties alphabetically), kept in
+  `~/.config/nugdesk/nuglaunch`; Settings' Desktop page can reset them.
 - built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - Settings is a tabbed panel (as NugWiki's): Date & Time, Sound, Screensaver,
