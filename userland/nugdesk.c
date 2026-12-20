@@ -378,8 +378,7 @@ static const char *saver_name(int i)
 }
 static int saver_nparams(int kind)
 {
-	(void)kind;
-	return 2;
+	return kind == 3 ? 3 : 2;
 }
 static int saver_param_def(int kind, int i)
 {
@@ -387,7 +386,7 @@ static int saver_param_def(int kind, int i)
 	case 0: return i ? 4 : 16;		/* bars, speed */
 	case 1: return i ? 42 : 4;		/* speed, ball size */
 	case 2: return i ? 5 : 64;		/* stars, speed */
-	default: return i ? 5 : 32;		/* square size, flip speed */
+	default: return i == 0 ? 32 : i == 1 ? 5 : 0;	/* square, flip, variable */
 	}
 }
 static int saver_param_min(int kind, int i)
@@ -396,7 +395,7 @@ static int saver_param_min(int kind, int i)
 	case 0: return i ? 1 : 2;
 	case 1: return i ? 8 : 1;
 	case 2: return i ? 1 : 8;
-	default: return i ? 1 : 16;
+	default: return i == 0 ? 1 : i == 1 ? 1 : 0;
 	}
 }
 static int saver_param_max(int kind, int i)
@@ -405,7 +404,7 @@ static int saver_param_max(int kind, int i)
 	case 0: return i ? 10 : 40;
 	case 1: return i ? 120 : 10;
 	case 2: return i ? 10 : 160;
-	default: return i ? 10 : 96;
+	default: return i == 0 ? 96 : i == 1 ? 10 : 1;
 	}
 }
 static const char *saver_param_name(int kind, int i)
@@ -414,7 +413,7 @@ static const char *saver_param_name(int kind, int i)
 	case 0: return i ? "Speed" : "Bars";
 	case 1: return i ? "Ball size" : "Speed";
 	case 2: return i ? "Speed" : "Stars";
-	default: return i ? "Flip speed" : "Square size";
+	default: return i == 0 ? "Square size" : i == 1 ? "Flip speed" : "Variable size";
 	}
 }
 static int saver_clamp(int kind, int i, int v)
@@ -15443,13 +15442,63 @@ static void saver_draw(void)
 	}
 	default: {			/* checkerboard: squares flip-flop */
 		int bs = c[0], speed = c[1];
-		int flip = (f / (20 - speed)) & 1;
+		int flip_n = f / (20 - speed);
+		int flip = flip_n & 1;
 		int col = flip ? WHITE : BLACK, row, x, y;
 
-		fill(0, 0, SW, SH, flip ? BLACK : WHITE);
-		for (row = 0, y = 0; y < SH; y += bs, row++)
-			for (x = (row & 1) ? bs : 0; x < SW; x += bs * 2)
-				fill(x, y, x + bs, y + bs, col);
+		if (c[2]) {		/* variable size: 4 flips per size, up then down */
+			int idx = (flip_n / 4) % 10;
+			int ex = idx <= 5 ? idx : 10 - idx;
+
+			bs = 1 << ex;
+		}
+		if (bs == 1 || bs == 2 || bs == 4) {
+			/* small checks are one 8x8 dither tile, repeated */
+			u8 pat[8];
+			int px, py;
+
+			for (py = 0; py < 8; py++) {
+				u8 rowb = 0;
+
+				for (px = 0; px < 8; px++)
+					if (((px / bs) + (py / bs)) & 1)
+						rowb |= 0x80 >> px;
+				pat[py] = rowb;
+			}
+			fill_pat = pat;
+			fill_ox = fill_oy = 0;
+			fill(0, 0, SW, SH, PAT);
+			if (flip)
+				fill(0, 0, SW, SH, INVERT);
+		} else if (!(bs & 7)) {
+			/* byte-aligned squares: build a row and copy it down */
+			u8 rb[STRIDE];
+			int bytes = SW >> 3, bb = bs >> 3;
+
+			for (row = 0, y = 0; y < SH; y += bs, row++) {
+				int xb, cnt = 0, cc = 0, yy, y1;
+				u8 v = 0;
+
+				for (xb = 0; xb < bytes; xb++) {
+					if (!cnt) {
+						v = ((((row + cc) & 1) == 0) != (flip != 0)) ? 0xff : 0;
+						cc++;
+						cnt = bb;
+					}
+					rb[xb] = v;
+					cnt--;
+				}
+				y1 = min(SH, y + bs);
+				for (yy = y; yy < y1; yy++)
+					memcpy(fb + yy * stride, rb, (size_t)bytes);
+			}
+		} else {
+			/* other sizes */
+			fill(0, 0, SW, SH, flip ? BLACK : WHITE);
+			for (row = 0, y = 0; y < SH; y += bs, row++)
+				for (x = (row & 1) ? bs : 0; x < SW; x += bs * 2)
+					fill(x, y, x + bs, y + bs, col);
+		}
 		break;
 	}
 	}
@@ -16120,6 +16169,8 @@ static void st_spin_draw(struct win *w, int field_x, int ry, int id)
 	if (s->num_edit == id) {
 		text(x + 4, y + 3, s->ebuf, BLACK);
 		fill(x + 4 + str_w(s->ebuf), y + 3, x + 5 + str_w(s->ebuf), y + 3 + font_h, BLACK);
+	} else if (id == NF_PARAM + 2 && s->saver_kind_pick == 3) {
+		text(x + 4, y + 3, st_spin_get(s, id) ? "On" : "Off", BLACK);
 	} else {
 		put_num(b, (unsigned long)st_spin_get(s, id), 0);
 		text(x + 4, y + 3, b, BLACK);

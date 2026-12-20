@@ -76,7 +76,9 @@ the screen. It has:
   screensavers with a Preview button, and settings under it for the chosen
   one: Flashing Bars (bars, speed alternating the colours), Bouncing Ball
   (speed, ball size), Lightspeed (stars/lines, speed: streaks flying out
-  from the middle) and Checkerboard (square size, flip-flop speed). They
+  from the middle) and Checkerboard (square size from 1x1 up, flip-flop
+  speed, and a variable-size mode that steps 1, 2, 4, 8, 16, 32 and back
+  down). They
   move or alternate full-screen to protect old CRTs; any mouse move, click
   or key wakes the desktop.
 - the Plus ROM's own Chicago font and cursors
