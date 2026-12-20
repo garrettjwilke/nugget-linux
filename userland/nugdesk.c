@@ -364,40 +364,72 @@ static void close_menu(void);
  * screen has been idle for saver_secs (0: never). The mouse speed is a
  * percent of the raw pointer motion (the Plus's kernel cursor reads
  * macplus_cursor.speed; ours scales the reports). */
-#define NSAVER_TIME	7
-static int saver_time_secs(int i)
-{
-	switch (i) {
-	case 0: return 0;
-	case 1: return 60;
-	case 2: return 120;
-	case 3: return 300;
-	case 4: return 600;
-	case 5: return 900;
-	default: return 1800;
-	}
-}
-static void saver_time_label(int i, char *b)
-{
-	int m = saver_time_secs(i) / 60;
-	char *p;
-
-	if (!m) {
-		put_str(b, "Never");
-		return;
-	}
-	p = put_num(b, m, 0);
-	put_str(p, m == 1 ? " minute" : " minutes");
-}
 #define NSAVER	4
+#define SAVER_MAX_PAR	3
+static int saver_cfg[NSAVER][SAVER_MAX_PAR];
 static const char *saver_name(int i)
 {
 	switch (i) {
 	case 0: return "Flashing Bars";
 	case 1: return "Bouncing Ball";
-	case 2: return "Starfield";
+	case 2: return "Lightspeed";
 	default: return "Checkerboard";
 	}
+}
+static int saver_nparams(int kind)
+{
+	(void)kind;
+	return 2;
+}
+static int saver_param_def(int kind, int i)
+{
+	switch (kind) {
+	case 0: return i ? 4 : 16;		/* bars, speed */
+	case 1: return i ? 42 : 4;		/* speed, ball size */
+	case 2: return i ? 5 : 64;		/* stars, speed */
+	default: return i ? 5 : 32;		/* square size, flip speed */
+	}
+}
+static int saver_param_min(int kind, int i)
+{
+	switch (kind) {
+	case 0: return i ? 1 : 2;
+	case 1: return i ? 8 : 1;
+	case 2: return i ? 1 : 8;
+	default: return i ? 1 : 16;
+	}
+}
+static int saver_param_max(int kind, int i)
+{
+	switch (kind) {
+	case 0: return i ? 10 : 40;
+	case 1: return i ? 120 : 10;
+	case 2: return i ? 10 : 160;
+	default: return i ? 10 : 96;
+	}
+}
+static const char *saver_param_name(int kind, int i)
+{
+	switch (kind) {
+	case 0: return i ? "Speed" : "Bars";
+	case 1: return i ? "Ball size" : "Speed";
+	case 2: return i ? "Speed" : "Stars";
+	default: return i ? "Flip speed" : "Square size";
+	}
+}
+static int saver_clamp(int kind, int i, int v)
+{
+	int lo = saver_param_min(kind, i), hi = saver_param_max(kind, i);
+
+	return v < lo ? lo : v > hi ? hi : v;
+}
+static void saver_defaults(void)
+{
+	int k, i;
+
+	for (k = 0; k < NSAVER; k++)
+		for (i = 0; i < saver_nparams(k); i++)
+			saver_cfg[k][i] = saver_param_def(k, i);
 }
 #define NMOUSE	4
 static int mouse_speed = 1;
@@ -422,7 +454,10 @@ static const char *mouse_speed_name(int i)
 static int saver_secs = 300;
 static int saver_kind;
 static int saver_on;
-static long long saver_last, saver_next;
+static long long saver_last, saver_next, saver_grace_until;
+static u8 *saver_buf;
+static int saver_cur_kind;
+static int saver_cur_cfg[SAVER_MAX_PAR];
 static unsigned int saver_frame;
 static int mouse_remx, mouse_remy;
 static int saver_suppress, saver_swallow;
@@ -4588,6 +4623,7 @@ static u8 *vol_under;
 static int vol_bx, vol_bw;
 static int vol_down, vol_drag, vol_sticky, vol_moved;
 static struct win *st_win;
+static u8 *st_back;		/* Settings' off-screen compose buffer */
 static void close_menu(void);
 static void prefs_save(void);
 
@@ -14798,11 +14834,8 @@ static void prefs_more(const char *b)
 
 		if (p) {
 			v = atoi_(p + 11);
-			for (k = 0; k < NSAVER_TIME; k++)
-				if (v == saver_time_secs(k)) {
-					saver_secs = v;
-					break;
-				}
+			if (v >= 0 && v <= 86400 && !(v % 60))
+				saver_secs = v;
 		}
 		if ((p = strstr(b, "saver_kind="))) {
 			v = atoi_(p + 11);
@@ -14813,6 +14846,26 @@ static void prefs_more(const char *b)
 			v = atoi_(p + 12);
 			if (v >= 0 && v < NMOUSE)
 				mouse_speed = v;
+		}
+		for (k = 0; k < NSAVER; k++) {
+			char key[24], *kp = put_str(key, "savercfg");
+			int j, n = saver_nparams(k);
+
+			kp = put_num(kp, k, 0);
+			*kp++ = '=';
+			*kp = 0;
+			if (!(p = strstr(b, key)))
+				continue;
+			p += kp - key;
+			for (j = 0; j < n; j++) {
+				saver_cfg[k][j] = saver_clamp(k, j, atoi_(p));
+				while (*p && *p != ',' && *p != '\n')
+					p++;
+				if (*p == ',')
+					p++;
+				else
+					break;
+			}
 		}
 	}
 #ifdef SND_PANEL
@@ -14958,6 +15011,21 @@ static int prefs_text(char *b)
 	q = put_str(q, "mouse_speed=");
 	q = put_num(q, (unsigned long)mouse_speed, 0);
 	*q++ = '\n';
+	{
+		int st, j;
+
+		for (st = 0; st < NSAVER; st++) {
+			q = put_str(q, "savercfg");
+			q = put_num(q, st, 0);
+			*q++ = '=';
+			for (j = 0; j < saver_nparams(st); j++) {
+				if (j)
+					*q++ = ',';
+				q = put_num(q, saver_cfg[st][j], 0);
+			}
+			*q++ = '\n';
+		}
+	}
 	for (i = 0; i < 2; i++) {
 		char k[8] = "name0=";
 
@@ -15215,7 +15283,7 @@ static void desk_save(struct appc *c, const u8 *pat)
  * app that owns the screen or the mouse, or while something is being
  * dragged.
  */
-#define SAVER_FRAME_MS	120
+#define SAVER_FRAME_MS	60
 
 static int saver_blocked(void)
 {
@@ -15247,72 +15315,171 @@ static void saver_disc(int cx, int cy, int r, int color)
 	}
 }
 
+static void saver_pixel(int x, int y, int color)
+{
+	u8 *p, m;
+
+	if (x < 0 || x >= SW || y < 0 || y >= SH)
+		return;
+	p = fb + y * stride + (x >> 3);
+	m = 0x80 >> (x & 7);
+	if (color == BLACK)
+		*p |= m;
+	else
+		*p &= ~m;
+}
+
+static void saver_line(int x0, int y0, int x1, int y1, int color)
+{
+	int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+	int dy = y1 > y0 ? y1 - y0 : y0 - y1;
+	int sx = x0 < x1 ? 1 : -1;
+	int sy = y0 < y1 ? 1 : -1;
+	int err = dx - dy;
+
+	for (;;) {
+		int e2;
+
+		saver_pixel(x0, y0, color);
+		if (x0 == x1 && y0 == y1)
+			break;
+		e2 = err * 2;
+		if (e2 > -dy) {
+			err -= dy;
+			x0 += sx;
+		}
+		if (e2 < dx) {
+			err += dx;
+			y0 += sy;
+		}
+	}
+}
+
+static void saver_warp_pt(int cx, int cy, int bx, int by, int t, int *x, int *y)
+{
+	*x = cx + ((bx - cx) * t >> 9);
+	*y = cy + ((by - cy) * t >> 9);
+}
+
 static void saver_draw(void)
 {
 	struct rect old = clip;
-	static const u8 chk[8] = { 0xf0, 0xf0, 0xf0, 0xf0, 0x0f, 0x0f, 0x0f, 0x0f };
-	int f = (int)(saver_frame & 4095);
-	int flash = (saver_frame / 8) & 1;
+	u8 *ofb = fb;
+	int ostr = stride, osw = surf_w;
+	int *c = saver_cur_cfg;
+	int f = (int)(saver_frame & 0x7ffff);
+	int flash = (saver_frame / 16) & 1;
 	int i;
 
 	clip = R(0, 0, SW, SH);
-	switch (saver_kind) {
-	case 0: {			/* flashing bars: sliding, inverting */
-		int bar = 32, off = (f * 8) % (bar * 2), x;
+	if (saver_buf && ofb == scr_fb) {
+		fb = saver_buf;
+		stride = STRIDE;
+		surf_w = SW;
+	}
+	switch (saver_cur_kind) {
+	case 0: {			/* sliding bars, alternating colors */
+		int n = c[0], speed = c[1];
+		int bar = SW / n;
+		int off, inv, x;
 
-		fill(0, 0, SW, SH, flash ? BLACK : WHITE);
+		if (bar < 4)
+			bar = 4;
+		off = (f * speed) % (bar * 2);
+		inv = (f / (20 - speed)) & 1;
+		fill(0, 0, SW, SH, inv ? BLACK : WHITE);
 		for (x = -off; x < SW; x += bar * 2) {
 			int x0 = max(0, x), x1 = min(SW, x + bar);
 
 			if (x1 > x0)
-				fill(x0, 0, x1, SH, flash ? WHITE : BLACK);
+				fill(x0, 0, x1, SH, inv ? WHITE : BLACK);
 		}
 		break;
 	}
 	case 1: {			/* a big ball bouncing around */
-		int r = min(SW, SH) / 8;
-		int bx = r + saver_wave(f * 4, SW - 2 * r);
-		int by = r + saver_wave(f * 3, SH - 2 * r);
+		int speed = c[0], r = c[1];
+		int sx = speed, sy = max(1, speed * 3 / 4);
+		int bx, by;
 
+		if (r * 2 >= SH)
+			r = SH / 2 - 1;
+		if (r * 2 >= SW)
+			r = SW / 2 - 1;
+		bx = r + saver_wave(f * sx, SW - 2 * r);
+		by = r + saver_wave(f * sy, SH - 2 * r);
 		fill(0, 0, SW, SH, flash ? BLACK : WHITE);
 		saver_disc(bx, by, r, flash ? WHITE : BLACK);
 		break;
 	}
-	case 2: {			/* drifting stars, the sky flashing light/dark */
+	case 2: {			/* lightspeed: streaks flying out from the middle */
+		int n = c[0], speed = c[1];
+		int cx = SW / 2, cy = SH / 2;
 		int fg = flash ? BLACK : WHITE;
 
 		fill(0, 0, SW, SH, flash ? WHITE : BLACK);
-		for (i = 0; i < 48; i++) {
-			int x = (i * 83 + f * (1 + (i & 3))) % (SW + 8) - 4;
-			int y = (i * 53 + (i >> 1) * 29 + f * ((i & 1) ? 1 : 0)) % SH;
-			int sz = (i & 7) == 0 ? 3 : 2;
+		for (i = 0; i < n; i++) {
+			int prog = f * speed * 4 + i * 97;
+			int cyc = prog >> 9, t1 = prog & 511;
+			int seed = i * 73 + cyc * 101;
+			int edge = seed & 3;
+			int along = (seed * 29 + i * 17) & 511;
+			int bx, by, t2, x1, y1, x2, y2;
 
-			fill(x, y, x + sz, y + sz, fg);
+			if (edge < 2) {
+				bx = along * SW >> 9;
+				by = edge ? SH - 1 : 0;
+			} else {
+				by = along * SH >> 9;
+				bx = edge == 2 ? 0 : SW - 1;
+			}
+			t2 = t1 + 24 + (t1 >> 3);
+			if (t2 > 511)
+				t2 = 511;
+			saver_warp_pt(cx, cy, bx, by, t1, &x1, &y1);
+			saver_warp_pt(cx, cy, bx, by, t2, &x2, &y2);
+			saver_line(x1, y1, x2, y2, fg);
 		}
 		break;
 	}
-	default: {			/* a moving checkerboard, inverting */
-		fill_pat = chk;
-		fill_ox = f * 2;
-		fill_oy = f;
-		fill(0, 0, SW, SH, PAT);
-		if (flash)
-			fill(0, 0, SW, SH, INVERT);
+	default: {			/* checkerboard: squares flip-flop */
+		int bs = c[0], speed = c[1];
+		int flip = (f / (20 - speed)) & 1;
+		int col = flip ? WHITE : BLACK, row, x, y;
+
+		fill(0, 0, SW, SH, flip ? BLACK : WHITE);
+		for (row = 0, y = 0; y < SH; y += bs, row++)
+			for (x = (row & 1) ? bs : 0; x < SW; x += bs * 2)
+				fill(x, y, x + bs, y + bs, col);
 		break;
 	}
 	}
+	if (saver_buf && ofb == scr_fb)
+		memcpy(ofb, saver_buf, (size_t)STRIDE * SH);
+	fb = ofb;
+	stride = ostr;
+	surf_w = osw;
 	clip = old;
 }
 
-static void saver_start(void)
+static void saver_begin(int kind, const int *cfg)
 {
+	int i;
+
+	if (kind < 0 || kind >= NSAVER)
+		kind = 0;
 	if (open_menu >= 0)
 		close_menu();
 #ifdef SND_PANEL
 	if (VOL_UP)
 		vol_hide();
 #endif
+	saver_cur_kind = kind;
+	for (i = 0; i < SAVER_MAX_PAR; i++)
+		saver_cur_cfg[i] = i < saver_nparams(kind) ? saver_clamp(kind, i, cfg[i]) : 0;
+	if (!saver_buf)
+		saver_buf = malloc((size_t)STRIDE * SH);
 	saver_on = 1;
+	saver_grace_until = 0;
 	saver_frame = 0;
 	saver_last = now_ms();
 	saver_next = saver_last + SAVER_FRAME_MS;
@@ -15320,12 +15487,31 @@ static void saver_start(void)
 	saver_draw();
 }
 
+static void saver_start(void)
+{
+	saver_begin(saver_kind, saver_cfg[saver_kind]);
+}
+
+/* Preview is the screensaver itself, shown at once with the settings being
+ * edited: it stays until the mouse or a key wakes it, as when the idle
+ * timer started it. */
+static void saver_start_preview(int kind, const int *cfg)
+{
+	saver_begin(kind, cfg);
+	saver_grace_until = now_ms() + 500;
+}
+
 static void saver_stop(void)
 {
 	if (!saver_on)
 		return;
 	saver_on = 0;
+	saver_grace_until = 0;
 	saver_last = now_ms();
+	if (saver_buf) {
+		free(saver_buf);
+		saver_buf = NULL;
+	}
 	repaint(R(0, 0, SW, SH));
 	ptr_show();
 }
@@ -15349,6 +15535,7 @@ static void saver_tick(void)
 
 	if (saver_on) {
 		if (now >= saver_next) {
+			saver_frame++;
 			saver_draw();
 			saver_next = now + SAVER_FRAME_MS;
 		}
@@ -15415,6 +15602,20 @@ static void saver_tick(void)
 #define SND_MSG_Y	126
 #define ACT_W		112
 #define ACT_H		20
+#define SV_WAIT_Y	30
+#define SV_LIST_Y	56
+#define SV_LIST_W	166
+#define SV_LIST_N	4
+#define SV_LIST_RH	(font_h + 2)
+#define SV_LIST_H	(SV_LIST_N * SV_LIST_RH + 4)
+#define SV_SB		16
+#define SV_PREVIEW_X	176
+#define SV_SET_Y	(SV_LIST_Y + SV_LIST_H + 4)
+#define SV_PAR_Y	(SV_SET_Y + font_h + 8)
+#define SV_PAR_DY	22
+#define SP_W		60
+#define SP_B		20
+#define SP_H		(font_h + 6)
 
 enum { P_MON, P_DAY, P_YEAR, P_HOUR, P_MIN, P_AMPM, NP };
 enum { PG_TIME, PG_SOUND, PG_SAVER, PG_MOUSE, PG_DESK, NPG };
@@ -15428,8 +15629,9 @@ static const char *st_page_name(int i)
 	default: return "Desktop";
 	}
 }
-enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET };
-enum { SH_PAGE, SH_WAIT, SH_STYLE, SH_MSPEED, SH_ACT };
+enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW };
+enum { SH_PAGE, SH_FIELD, SH_SPUP, SH_SPDN, SH_ACT, SH_MSPEED };
+enum { NF_NONE = -1, NF_WAIT = 0, NF_PARAM = 1 };
 
 static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
@@ -15450,7 +15652,9 @@ struct settings {
 	int zopen, ztop, zsel;		/* (the zones' list: open, its first shown, the lit one) */
 	int page;
 	int vol_pick, alert_pick, tz_pick, tz_auto_pick;
-	int saver_secs_pick, saver_kind_pick, mouse_pick;
+	int wait_pick, saver_kind_pick, mouse_pick;
+	int cfg_pick[NSAVER][SAVER_MAX_PAR];
+	int list_top, num_edit, num_fresh;
 	int held_x0, held_y0, held_x1, held_y1;
 	struct st_hit hits[ST_MAX_HITS];
 	int nhits;
@@ -15869,27 +16073,130 @@ static void st_draw_sound(struct win *w)
 #endif
 }
 
+static int st_spin_get(struct settings *s, int id)
+{
+	if (id == NF_WAIT)
+		return s->wait_pick;
+	return s->cfg_pick[s->saver_kind_pick][id - NF_PARAM];
+}
+
+static void st_spin_bounds(int id, int kind, int *lo, int *hi)
+{
+	if (id == NF_WAIT) {
+		*lo = 0;
+		*hi = 1440;
+	} else {
+		int i = id - NF_PARAM;
+
+		*lo = saver_param_min(kind, i);
+		*hi = saver_param_max(kind, i);
+	}
+}
+
+static void st_spin_set(struct settings *s, int id, int v)
+{
+	int lo, hi;
+
+	st_spin_bounds(id, s->saver_kind_pick, &lo, &hi);
+	if (v < lo)
+		v = lo;
+	if (v > hi)
+		v = hi;
+	if (id == NF_WAIT)
+		s->wait_pick = v;
+	else
+		s->cfg_pick[s->saver_kind_pick][id - NF_PARAM] = v;
+}
+
+static void st_spin_draw(struct win *w, int field_x, int ry, int id)
+{
+	struct settings *s = w->data;
+	int x = w->x + ST_CX + field_x, y = w->y + ry;
+	int d, k;
+	char b[12];
+
+	fill(x, y, x + SP_W, y + SP_H, WHITE);
+	rect(x, y, SP_W, SP_H, BLACK);
+	if (s->num_edit == id) {
+		text(x + 4, y + 3, s->ebuf, BLACK);
+		fill(x + 4 + str_w(s->ebuf), y + 3, x + 5 + str_w(s->ebuf), y + 3 + font_h, BLACK);
+	} else {
+		put_num(b, (unsigned long)st_spin_get(s, id), 0);
+		text(x + 4, y + 3, b, BLACK);
+	}
+	st_record(s, ST_CX + field_x, ry, ST_CX + field_x + SP_W, ry + SP_H, SH_FIELD, id);
+	for (d = 0; d < 2; d++) {
+		int bx = x + SP_W + d * SP_B;
+
+		fill(bx, y, bx + SP_B, y + SP_H, WHITE);
+		rect(bx, y, SP_B, SP_H, BLACK);
+		for (k = 0; k < 5; k++)
+			if (!d)
+				fill(bx + 10 - k, y + 4 + k, bx + 11 + k, y + 5 + k, BLACK);
+			else
+				fill(bx + 10 - k, y + 13 - k, bx + 11 + k, y + 14 - k, BLACK);
+		st_record(s, ST_CX + field_x + SP_W + d * SP_B, ry,
+			  ST_CX + field_x + SP_W + (d + 1) * SP_B, ry + SP_H,
+			  d ? SH_SPDN : SH_SPUP, id);
+	}
+}
+
 static void st_draw_saver(struct win *w)
 {
 	struct settings *s = w->data;
-	int i, y = 32, rh = st_row_h();
+	int x0 = w->x + ST_CX, y0 = w->y;
+	int i, kind = s->saver_kind_pick;
+	int top = s->list_top, n = NSAVER, vis = SV_LIST_N;
+	int lx = x0, ly = y0 + SV_LIST_Y, sx = lx + SV_LIST_W - SV_SB;
 
-	st_heading(w, 0, y, "Wait");
-	y += rh;
-	for (i = 0; i < NSAVER_TIME; i++) {
-		char lab[20];
-		int v = saver_time_secs(i);
+	if (top > n - vis)
+		top = n - vis;
+	if (top < 0)
+		top = 0;
+	s->list_top = top;
+	text(x0, y0 + SV_WAIT_Y + 3, "Wait:", BLACK);
+	st_spin_draw(w, 40, SV_WAIT_Y, NF_WAIT);
+	text(x0 + 146, y0 + SV_WAIT_Y + 3, "minutes (0 = never)", BLACK);
+	fill(lx, ly, lx + SV_LIST_W, ly + SV_LIST_H, WHITE);
+	rect(lx, ly, SV_LIST_W, SV_LIST_H, BLACK);
+	for (i = 0; i < vis; i++) {
+		int idx = top + i, ry;
 
-		saver_time_label(i, lab);
-		st_radio(w, 0, y, s->saver_secs_pick == v, lab, SH_WAIT, v);
-		y += rh;
+		if (idx >= n)
+			break;
+		ry = ly + 2 + i * SV_LIST_RH;
+		if (idx == kind) {
+			fill(lx + 1, ry, sx, ry + SV_LIST_RH - 1, BLACK);
+			text(lx + 6, ry + 1, saver_name(idx), WHITE);
+		} else
+			text(lx + 6, ry + 1, saver_name(idx), BLACK);
 	}
-	y += 4;
-	st_heading(w, 0, y, "Screensaver");
-	y += rh;
-	for (i = 0; i < NSAVER; i++) {
-		st_radio(w, 0, y, s->saver_kind_pick == i, saver_name(i), SH_STYLE, i);
-		y += rh;
+	rect(sx, ly, SV_SB, SV_LIST_H, BLACK);
+	fill(sx + 1, ly + SV_SB, sx + SV_SB - 1, ly + SV_LIST_H - SV_SB, DIM);
+	fill(sx, ly + SV_SB - 1, sx + SV_SB, ly + SV_SB, BLACK);
+	fill(sx, ly + SV_LIST_H - SV_SB, sx + SV_SB, ly + SV_LIST_H - SV_SB + 1, BLACK);
+	if (n > vis) {
+		int track = SV_LIST_H - 2 * SV_SB, th = track * vis / n;
+		int ty;
+
+		if (th < 4)
+			th = 4;
+		ty = ly + SV_SB + (track - th) * top / (n - vis);
+		fill(sx + 1, ty, sx + SV_SB - 1, ty + th, WHITE);
+		rect(sx, ty, SV_SB, th, BLACK);
+	}
+	for (i = 0; i < 4; i++) {
+		fill(sx + 8 - i, ly + 5 + i, sx + 9 + i, ly + 6 + i, BLACK);
+		fill(sx + 8 - i, ly + SV_LIST_H - 6 - i, sx + 9 + i, ly + SV_LIST_H - 5 - i, BLACK);
+	}
+	st_action(w, SV_PREVIEW_X, SV_LIST_Y, "Preview", s->held == H_PREVIEW, H_PREVIEW);
+	st_heading(w, 0, SV_SET_Y, "Settings");
+	fill(x0, y0 + SV_SET_Y + font_h + 2, x0 + ST_CW, y0 + SV_SET_Y + font_h + 3, BLACK);
+	for (i = 0; i < saver_nparams(kind); i++) {
+		int py = SV_PAR_Y + i * SV_PAR_DY;
+
+		text(x0, y0 + py + 3, saver_param_name(kind, i), BLACK);
+		st_spin_draw(w, 126, py, NF_PARAM + i);
 	}
 }
 
@@ -15920,7 +16227,7 @@ static void st_draw_desk(struct win *w)
 	st_action(w, 0, y, "Network...", s->held == H_NET, H_NET);
 }
 
-static void st_draw(struct win *w, struct rect r)
+static void st_paint(struct win *w, struct rect r)
 {
 	struct settings *s = w->data;
 	int i, x0 = w->x, y0 = w->y;
@@ -15953,6 +16260,129 @@ static void st_draw(struct win *w, struct rect r)
 	}
 	st_draw_btn(w, 0, s->held == H_CANCEL);
 	st_draw_btn(w, 1, s->held == H_OK);
+}
+
+/*
+ * Compose the whole pane off screen (when there's RAM) and put only the
+ * rect asked for on the screen: a click never shows a white wipe first.
+ * Without the buffer, draw straight into r as before.
+ */
+static void st_draw(struct win *w, struct rect r)
+{
+	struct rect wr = r_and(R(w->x, w->y, w->x + ST_W, w->y + ST_H), R(0, 0, SW, SH));
+	struct rect out = r_and(r, wr);
+
+	if (fb == scr_fb && stride == STRIDE && !r_empty(out)) {
+		if (!st_back)
+			st_back = malloc((size_t)STRIDE * SH);
+		if (st_back) {
+			struct rect oc = clip;
+			u8 *ofb = fb;
+			int ostr = stride, osw = surf_w;
+
+			fb = st_back;
+			stride = STRIDE;
+			surf_w = SW;
+			clip = wr;
+			st_paint(w, wr);
+			fb = ofb;
+			stride = ostr;
+			surf_w = osw;
+			clip = oc;
+			pic_put(st_back, STRIDE, 0, 0, out);
+			return;
+		}
+	}
+	st_paint(w, r);
+}
+
+static void st_rdraw(struct win *w, int x0, int y0, int x1, int y1)
+{
+	if (st_win)
+		win_redraw_r(w, R(x0, y0, x1, y1));
+}
+
+static void st_rdraw_content(struct win *w, int y0, int y1)
+{
+	st_rdraw(w, ST_CX, y0, ST_W, y1);
+}
+
+static void st_rdraw_page(struct win *w, int i)
+{
+	st_rdraw(w, 0, ST_ITEM_Y0 + i * ST_ITEM_H, ST_SIDE_W,
+		 ST_ITEM_Y0 + (i + 1) * ST_ITEM_H);
+}
+
+static void st_rdraw_btn(struct win *w, int which)
+{
+	int x = which ? ST_OK_X : ST_CANCEL_X;
+
+	st_rdraw(w, x - 4, ST_BTN_Y - 4, x + ST_BTN_W + 4, ST_BTN_Y + ST_BTN_H + 4);
+}
+
+static void st_rdraw_held(struct win *w, struct settings *s)
+{
+	st_rdraw(w, s->held_x0 - 4, s->held_y0 - 4, s->held_x1 + 4, s->held_y1 + 4);
+}
+
+static void st_rdraw_spin(struct win *w, int id)
+{
+	int fx = id == NF_WAIT ? 40 : 126;
+	int fy = id == NF_WAIT ? SV_WAIT_Y : SV_PAR_Y + (id - NF_PARAM) * SV_PAR_DY;
+
+	st_rdraw(w, ST_CX + fx - 2, fy - 2, ST_CX + fx + SP_W + 2 * SP_B + 3, fy + SP_H + 2);
+}
+
+static void st_rdraw_clock(struct win *w)
+{
+	st_rdraw(w, ST_CX - 4, ROW1 - 6, ST_CX + AX + 24, ROW2 + font_h + 6);
+}
+
+static void st_rdraw_msg(struct win *w)
+{
+	st_rdraw(w, ST_CX - 2, MSG_Y - 2, ST_W, MSG_Y + font_h + 4);
+}
+
+static void st_rdraw_zbox(struct win *w)
+{
+	st_rdraw(w, ST_CX + PX - 5, ROWZ - 4, ST_CX + PX - 4 + ZW + 1,
+		 ROWZ + font_h + 4);
+}
+
+static void st_rdraw_zlist(struct win *w)
+{
+	st_rdraw(w, ST_CX + ZL_X - 1, ZL_Y - 1, ST_CX + ZL_X + ZW + 3,
+		 ZL_Y + ZL_H + 3);
+}
+
+static void st_rdraw_check(struct win *w)
+{
+	st_rdraw(w, ST_CX - 4, ROWA - 3,
+		 ST_CX + 22 + str_w("Set the clock from the Internet"), ROWA + font_h + 5);
+}
+
+static void st_rdraw_saverlist(struct win *w)
+{
+	st_rdraw(w, ST_CX - 1, SV_LIST_Y - 1, ST_CX + SV_LIST_W + 2,
+		 SV_LIST_Y + SV_LIST_H + 2);
+}
+
+static void st_rdraw_savercfg(struct win *w)
+{
+	st_rdraw(w, ST_CX - 2, SV_SET_Y - 2, ST_W, ST_BTN_Y - 2);
+}
+
+static void st_rdraw_mouse_row(struct win *w, int i)
+{
+	int rh = st_row_h();
+	int y = 32 + rh + i * rh;
+
+	st_rdraw(w, ST_CX - 4, y - 1, ST_W, y + rh + 1);
+}
+
+static void st_rdraw_snd_row(struct win *w, int y)
+{
+	st_rdraw(w, ST_CX - 2, y - 6, ST_W, y + font_h + 6);
 }
 
 static void st_step(struct settings *s, int d)
@@ -16107,21 +16537,63 @@ static int st_in(int x, int y, int bx, int by, int bw, int bh)
 	return x >= bx && x < bx + bw && y >= by && y < by + bh;
 }
 
+static int st_spin_parse(const char *p)
+{
+	int v = 0;
+
+	while (*p >= '0' && *p <= '9')
+		v = v * 10 + *p++ - '0';
+	return v;
+}
+
+static void st_num_begin(struct settings *s, int id)
+{
+	s->num_edit = id;
+	s->num_fresh = 1;
+	put_num(s->ebuf, (unsigned long)st_spin_get(s, id), 0);
+}
+
+static void st_num_commit(struct settings *s)
+{
+	if (s->num_edit == NF_NONE)
+		return;
+	if (s->ebuf[0])
+		st_spin_set(s, s->num_edit, st_spin_parse(s->ebuf));
+	s->num_edit = NF_NONE;
+	s->num_fresh = 0;
+}
+
+static void st_spin_show(struct settings *s)
+{
+	if (s->num_edit != NF_NONE) {
+		put_num(s->ebuf, (unsigned long)st_spin_get(s, s->num_edit), 0);
+		s->num_fresh = 1;
+	}
+}
+
 static void wallpaper(void);
 static void network(void);
+
+static void st_rdraw_clock_msg(struct win *w)
+{
+	st_rdraw_clock(w);
+	st_rdraw_msg(w);
+}
 
 static void st_apply(struct win *w)
 {
 	struct settings *s = w->data;
+	int i, j;
 
 	if (s->editing && !st_commit(s)) {
-		win_redraw(w);
+		st_rdraw_clock_msg(w);
 		return;
 	}
+	st_num_commit(s);
 	if (s->edited) {		/* (Set Clock's: the date and time changed) */
 		st_set_clock(s);
 		if (s->edited) {
-			win_redraw(w);
+			st_rdraw_clock_msg(w);
 			return;
 		}
 	}
@@ -16142,8 +16614,10 @@ static void st_apply(struct win *w)
 		}
 	}
 #endif
-	if (s->saver_secs_pick != saver_secs)
-		saver_secs = s->saver_secs_pick;
+	saver_secs = s->wait_pick * 60;
+	for (i = 0; i < NSAVER; i++)
+		for (j = 0; j < saver_nparams(i); j++)
+			saver_cfg[i][j] = saver_clamp(i, j, s->cfg_pick[i][j]);
 	if (s->saver_kind_pick != saver_kind)
 		saver_kind = s->saver_kind_pick;
 	if (s->mouse_pick != mouse_speed) {
@@ -16184,7 +16658,10 @@ static void st_click(struct win *w, int x, int y, int dbl)
 			s->ztop = s->ztop < 0 ? 0 : s->ztop > NTZ - ZL_N ? NTZ - ZL_N : s->ztop;
 		} else
 			s->zopen = 0;		/* (a click elsewhere: only shut) */
-		win_redraw(w);
+		st_rdraw_zlist(w);
+		st_rdraw_zbox(w);
+		if (!s->zopen)
+			st_rdraw_msg(w);
 		return;
 	}
 #endif
@@ -16193,60 +16670,137 @@ static void st_click(struct win *w, int x, int y, int dbl)
 			s->held = H_CANCEL;
 			s->held_x0 = ST_CANCEL_X, s->held_y0 = ST_BTN_Y;
 			s->held_x1 = ST_CANCEL_X + ST_BTN_W, s->held_y1 = ST_BTN_Y + ST_BTN_H;
-			win_redraw(w);
+			st_rdraw_btn(w, 0);
 			return;
 		}
 		if (x >= ST_OK_X && x < ST_OK_X + ST_BTN_W) {
 			s->held = H_OK;
 			s->held_x0 = ST_OK_X, s->held_y0 = ST_BTN_Y;
 			s->held_x1 = ST_OK_X + ST_BTN_W, s->held_y1 = ST_BTN_Y + ST_BTN_H;
-			win_redraw(w);
+			st_rdraw_btn(w, 1);
 			return;
 		}
 	}
-	for (i = 0; i < s->nhits; i++) {
-		struct st_hit *h = &s->hits[i];
+	if (s->page == PG_SAVER &&
+	    st_in(lx, y, 0, SV_LIST_Y, SV_LIST_W, SV_LIST_H)) {
+		int top = s->list_top, n = NSAVER, vis = SV_LIST_N;
+		int sbx = SV_LIST_W - SV_SB, oldk = s->saver_kind_pick;
+		int oldnum = s->num_edit;
 
-		if (!st_in(x, y, h->x0, h->y0, h->x1 - h->x0, h->y1 - h->y0))
-			continue;
-		if (h->kind == SH_ACT) {
-			if (s->editing && !st_commit(s)) {
-				win_redraw(w);
-				return;
-			}
-			s->editing = 0;
-			s->held = h->val;
-			s->held_x0 = h->x0, s->held_y0 = h->y0;
-			s->held_x1 = h->x1, s->held_y1 = h->y1;
-			win_redraw(w);
-			return;
-		}
 		if (s->editing && !st_commit(s)) {
-			win_redraw(w);
+			st_rdraw_clock_msg(w);
 			return;
 		}
 		s->editing = 0;
+		st_num_commit(s);
+		if (oldnum != NF_NONE)
+			st_rdraw_spin(w, oldnum);
+		if (lx >= sbx) {
+			if (n > vis) {
+				if (y < SV_LIST_Y + SV_SB)
+					top--;
+				else if (y >= SV_LIST_Y + SV_LIST_H - SV_SB)
+					top++;
+				else {
+					int track = SV_LIST_H - 2 * SV_SB;
+					int th = track * vis / n;
+					int ty;
+
+					if (th < 4)
+						th = 4;
+					ty = SV_LIST_Y + SV_SB +
+					     (track - th) * top / (n - vis);
+					if (y < ty)
+						top -= vis;
+					else if (y >= ty + th)
+						top += vis;
+				}
+				if (top > n - vis)
+					top = n - vis;
+				if (top < 0)
+					top = 0;
+				s->list_top = top;
+			}
+		} else {
+			int k = (y - (SV_LIST_Y + 2)) / SV_LIST_RH;
+
+			if (k >= 0 && k < vis && top + k < n) {
+				s->saver_kind_pick = top + k;
+				s->msg[0] = 0;
+			}
+		}
+		st_rdraw_saverlist(w);
+		if (oldk != s->saver_kind_pick)
+			st_rdraw_savercfg(w);
+		return;
+	}
+	for (i = 0; i < s->nhits; i++) {
+		struct st_hit *h = &s->hits[i];
+		int oldnum;
+
+		if (!st_in(x, y, h->x0, h->y0, h->x1 - h->x0, h->y1 - h->y0))
+			continue;
+		if (h->kind == SH_FIELD) {
+			if (s->editing && !st_commit(s)) {
+				st_rdraw_clock_msg(w);
+				return;
+			}
+			s->editing = 0;
+			if (s->num_edit != h->val) {
+				oldnum = s->num_edit;
+				st_num_commit(s);
+				if (oldnum != NF_NONE)
+					st_rdraw_spin(w, oldnum);
+				st_num_begin(s, h->val);
+				st_rdraw_spin(w, h->val);
+			}
+			return;
+		}
+		if (s->editing && !st_commit(s)) {
+			st_rdraw_clock_msg(w);
+			return;
+		}
+		s->editing = 0;
+		oldnum = s->num_edit;
+		st_num_commit(s);
+		if (oldnum != NF_NONE && h->kind != SH_PAGE)
+			st_rdraw_spin(w, oldnum);
+		if (h->kind == SH_SPUP || h->kind == SH_SPDN) {
+			st_spin_set(s, h->val, st_spin_get(s, h->val) +
+				    (h->kind == SH_SPUP ? 1 : -1));
+			st_rdraw_spin(w, h->val);
+			return;
+		}
+		if (h->kind == SH_ACT) {
+			s->held = h->val;
+			s->held_x0 = h->x0, s->held_y0 = h->y0;
+			s->held_x1 = h->x1, s->held_y1 = h->y1;
+			st_rdraw_held(w, s);
+			return;
+		}
 		switch (h->kind) {
 		case SH_PAGE:
-			if (h->val >= 0 && h->val < NPG) {
+			if (h->val >= 0 && h->val < NPG && h->val != s->page) {
+				int old = s->page;
+
 				s->page = h->val;
 				s->zopen = 0;
 				s->msg[0] = 0;
+				st_rdraw_page(w, old);
+				st_rdraw_page(w, h->val);
+				st_rdraw_content(w, 0, ST_H);
 			}
 			break;
-		case SH_WAIT:
-			s->saver_secs_pick = h->val;
-			break;
-		case SH_STYLE:
-			if (h->val >= 0 && h->val < NSAVER)
-				s->saver_kind_pick = h->val;
-			break;
 		case SH_MSPEED:
-			if (h->val >= 0 && h->val < NMOUSE)
+			if (h->val >= 0 && h->val < NMOUSE && h->val != s->mouse_pick) {
+				int old = s->mouse_pick;
+
 				s->mouse_pick = h->val;
+				st_rdraw_mouse_row(w, old);
+				st_rdraw_mouse_row(w, h->val);
+			}
 			break;
 		}
-		win_redraw(w);
 		return;
 	}
 	if (s->page == PG_TIME) {
@@ -16257,7 +16811,7 @@ static void st_click(struct win *w, int x, int y, int dbl)
 		if (row && !s->editing && row == s->last_row && now_ms() - s->last_click < 500) {
 			st_begin_edit(s, row);
 			s->last_row = 0;
-			win_redraw(w);
+			st_rdraw_clock_msg(w);
 			return;
 		}
 		s->last_row = row;
@@ -16268,14 +16822,15 @@ static void st_click(struct win *w, int x, int y, int dbl)
 			s->zsel = s->tz_pick;
 			s->ztop = s->tz_pick - ZL_N / 2;
 			s->ztop = s->ztop < 0 ? 0 : s->ztop > NTZ - ZL_N ? NTZ - ZL_N : s->ztop;
-			win_redraw(w);
+			st_rdraw_zlist(w);
 			return;
 		}
 		if (st_in(lx, y, 0, ROWA - 2, 18 + str_w("Set the clock from the Internet"),
 			  font_h + 4)) {
 			s->tz_auto_pick = !s->tz_auto_pick;
 			s->msg[0] = 0;
-			win_redraw(w);
+			st_rdraw_check(w);
+			st_rdraw_msg(w);
 			return;
 		}
 #endif
@@ -16292,7 +16847,7 @@ static void st_click(struct win *w, int x, int y, int dbl)
 			if (st_commit(s))	/* (a click elsewhere: what's typed is taken) */
 				s->editing = 0;
 			else {
-				win_redraw(w);
+				st_rdraw_clock_msg(w);
 				return;
 			}
 		}
@@ -16304,7 +16859,7 @@ static void st_click(struct win *w, int x, int y, int dbl)
 					s->typed = 0;
 					s->edited = 1;
 				}
-		win_redraw(w);
+		st_rdraw_clock_msg(w);
 		return;
 	}
 #ifdef SND_PANEL
@@ -16316,18 +16871,23 @@ static void st_click(struct win *w, int x, int y, int dbl)
 			if (v > 7)
 				v = 7;
 			s->vol_pick = v;
-			win_redraw(w);
+			st_rdraw_snd_row(w, SND_ROW3);
 			return;
 		}
 		if (st_in(lx, y, SX - 2, SND_ROW4 - 3, AW, font_h + 6)) {
 			s->alert_pick = (s->alert_pick + 1) % NALERT;	/* the next sound, heard */
 			alert_play(s->alert_pick);
-			win_redraw(w);
+			st_rdraw_snd_row(w, SND_ROW4);
 			return;
 		}
 	}
 #endif
-	win_redraw(w);
+	if (s->num_edit != NF_NONE) {
+		int id = s->num_edit;
+
+		st_num_commit(s);
+		st_rdraw_spin(w, id);
+	}
 }
 
 static void st_up(struct win *w, int x, int y)
@@ -16340,16 +16900,28 @@ static void st_up(struct win *w, int x, int y)
 	s->held = H_NONE;
 	x -= w->x;
 	y -= w->y;
-	if (st_in(x, y, s->held_x0, s->held_y0, s->held_x1 - s->held_x0,
-		  s->held_y1 - s->held_y0)) {
-		if (b == H_CANCEL) {
+	if (b == H_CANCEL) {
+		if (st_in(x, y, s->held_x0, s->held_y0, s->held_x1 - s->held_x0,
+			  s->held_y1 - s->held_y0)) {
 			win_close(w);
 			return;
 		}
-		if (b == H_OK) {
+		st_rdraw_btn(w, 0);
+		return;
+	}
+	if (b == H_OK) {
+		if (st_in(x, y, s->held_x0, s->held_y0, s->held_x1 - s->held_x0,
+			  s->held_y1 - s->held_y0)) {
 			st_apply(w);
+			if (st_win)
+				st_rdraw_btn(w, 1);
 			return;
 		}
+		st_rdraw_btn(w, 1);
+		return;
+	}
+	if (st_in(x, y, s->held_x0, s->held_y0, s->held_x1 - s->held_x0,
+		  s->held_y1 - s->held_y0)) {
 		if (b == H_SET)
 			st_set_clock(s);
 		else if (b == H_UP)
@@ -16360,9 +16932,20 @@ static void st_up(struct win *w, int x, int y)
 			wallpaper();
 		else if (b == H_NET)
 			network();
+		else if (b == H_PREVIEW)
+			saver_start_preview(s->saver_kind_pick,
+					    s->cfg_pick[s->saver_kind_pick]);
 	}
-	if (st_win)
-		win_redraw(w);
+	if (st_win) {
+		if (b == H_UP || b == H_DOWN) {
+			st_rdraw_clock(w);
+			st_rdraw_msg(w);
+		} else {
+			st_rdraw_held(w, s);
+			if (b == H_SET)
+				st_rdraw_msg(w);
+		}
+	}
 }
 
 static void st_key(struct win *w, const char *k, int n)
@@ -16376,6 +16959,37 @@ static void st_key(struct win *w, const char *k, int n)
 		return;
 	if (ch == 'W' - '@' || ch == 'Q' - '@') {
 		win_close(w);
+		return;
+	}
+	if (s->num_edit != NF_NONE) {
+		int id = s->num_edit, l = strlen(s->ebuf);
+
+		if (ch == 033) {
+			s->num_edit = NF_NONE;
+			s->num_fresh = 0;
+		} else if (ch == '\r' || ch == '\n' || ch == '\t') {
+			st_num_commit(s);
+		} else if (ch == 1001 || ch == 1002) {
+			st_spin_set(s, id, st_spin_get(s, id) + (ch == 1001 ? 1 : -1));
+			st_spin_show(s);
+		} else if (ch == 8 || ch == 127) {
+			if (s->num_fresh) {
+				s->ebuf[0] = 0;
+				s->num_fresh = 0;
+			} else if (l)
+				s->ebuf[l - 1] = 0;
+		} else if (ch >= '0' && ch <= '9') {
+			if (s->num_fresh) {
+				s->ebuf[0] = 0;
+				s->num_fresh = 0;
+				l = 0;
+			}
+			if (l < (int)sizeof(s->ebuf) - 1) {
+				s->ebuf[l] = ch;
+				s->ebuf[l + 1] = 0;
+			}
+		}
+		st_rdraw_spin(w, id);
 		return;
 	}
 	if (s->page != PG_TIME) {
@@ -16402,7 +17016,7 @@ static void st_key(struct win *w, const char *k, int n)
 			s->ebuf[l] = ch;
 			s->ebuf[l + 1] = 0;
 		}
-		win_redraw(w);
+		st_rdraw_clock_msg(w);
 		return;
 	}
 #ifdef SND_PANEL
@@ -16421,7 +17035,8 @@ static void st_key(struct win *w, const char *k, int n)
 			s->zopen = 0;
 		else
 			return;
-		win_redraw(w);
+		st_rdraw_zlist(w);
+		st_rdraw_zbox(w);
 		return;
 	}
 #endif
@@ -16443,7 +17058,7 @@ static void st_key(struct win *w, const char *k, int n)
 		st_digit(s, ch - '0');
 	else
 		return;
-	win_redraw(w);
+	st_rdraw_clock_msg(w);
 }
 
 /* following the clock, till something's changed */
@@ -16459,13 +17074,15 @@ static void st_tick(struct win *w)
 
 		date_of(time(NULL), &s->t);
 		if (s->t.min != m && s->page == PG_TIME)
-			win_redraw(w);
+			st_rdraw_clock(w);
 	}
 }
 
 static void st_close(struct win *w)
 {
 	free(w->data);
+	free(st_back);
+	st_back = NULL;
 	st_win = NULL;
 }
 
@@ -16486,7 +17103,8 @@ static void st_said(const char *m)
 	s->edited = 0;
 	s->sel = -1;
 	date_of(time(NULL), &s->t);
-	win_redraw(st_win);
+	if (s->page == PG_TIME)
+		st_rdraw_clock_msg(st_win);
 }
 #endif
 
@@ -16518,9 +17136,14 @@ static void settings(void)
 	s->tz_pick = tz_zone;
 	s->tz_auto_pick = tz_auto;
 #endif
-	s->saver_secs_pick = saver_secs;
+	s->wait_pick = saver_secs / 60;
+	if (s->wait_pick > 1440)
+		s->wait_pick = 1440;
 	s->saver_kind_pick = saver_kind;
 	s->mouse_pick = mouse_speed;
+	memcpy(s->cfg_pick, saver_cfg, sizeof(s->cfg_pick));
+	s->list_top = saver_kind >= SV_LIST_N ? saver_kind - SV_LIST_N + 1 : 0;
+	s->num_edit = NF_NONE;
 	date_of(time(NULL), &s->t);
 	s->at = now_ms();
 	w->data = s;
@@ -23057,6 +23680,17 @@ static void mouse_up(void)
 static void pointer_to(int x, int y, int b)
 {
 	if (saver_on) {
+		if (now_ms() < saver_grace_until) {	/* (preview: let go first) */
+			ptr_set(x, y);
+			if (b != button) {
+				button = b;
+				if (b)
+					saver_swallow = 1;
+				else
+					saver_swallow = 0;
+			}
+			return;
+		}
 		saver_wake();
 		saver_suppress = 1;	/* (the event that woke it isn't sent on) */
 		ptr_set(x, y);
@@ -23280,6 +23914,10 @@ static void keys_to_front(const char *s, int n)
 	struct win *f = front();
 
 	if (saver_on) {
+		if (now_ms() < saver_grace_until) {
+			saver_suppress = 1;
+			return;
+		}
 		saver_wake();		/* (a key wakes it, and isn't sent on) */
 		saver_suppress = 1;
 		return;
@@ -23382,6 +24020,7 @@ int main(int argc, char **argv)
 		dicons[APPS_VOL].state = VS_UNIX;
 	sdk_scan();
 #endif
+	saver_defaults();
 	keep_in(1);
 	tl("start", 0);
 	/* one desktop at a time (a second would draw over the first, its

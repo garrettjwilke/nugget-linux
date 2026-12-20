@@ -71,10 +71,14 @@ the screen. It has:
 - built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - Settings is a tabbed panel (as NugWiki's): Date & Time, Sound, Screensaver,
-  Mouse speed, and Desktop (Wallpaper and Network). The screensaver can wait
-  Never, 1, 2, 5, 10, 15 or 30 minutes and has four full-screen flashing
-  patterns for old CRTs: Flashing Bars, Bouncing Ball, Starfield and
-  Checkerboard. Any mouse move, click or key wakes the desktop.
+  Mouse speed, and Desktop (Wallpaper and Network). The Screensaver page has
+  a minutes box (0: never) with up/down arrows, a scrollable list of
+  screensavers with a Preview button, and settings under it for the chosen
+  one: Flashing Bars (bars, speed alternating the colours), Bouncing Ball
+  (speed, ball size), Lightspeed (stars/lines, speed: streaks flying out
+  from the middle) and Checkerboard (square size, flip-flop speed). They
+  move or alternate full-screen to protect old CRTs; any mouse move, click
+  or key wakes the desktop.
 - the Plus ROM's own Chicago font and cursors
 - wallpaper: a desktop pattern, or a picture from the hard disk's Wallpapers
   folder (any MacPaint document; the disk comes with a set of dithered
