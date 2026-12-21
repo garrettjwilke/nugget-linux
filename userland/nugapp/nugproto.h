@@ -81,6 +81,10 @@ enum {
 	NP_CAPS,	/* caps: NPC_* (once at start: the SDK sends NP_PRESENT) */
 	NP_PRESENT,	/* end of an update: everything drawn since the last one
 			 * is composed off screen and put on the screen in one go */
+	NP_CONTEXTMENU,	/* a right-click menu (one record each: id (2), key (1),
+			 * flags (1: NPM_ON/NPM_CHECK), length (1), label; length 0:
+			 * a separator), shown at the last NE_CONTEXT's x, y;
+			 * chosen, its id comes back as NE_MENU */
 };
 
 /* NP_CAPS: what the SDK will send (so the desktop knows to hold an update
@@ -140,6 +144,8 @@ enum {
 			 * (refused, or given back) */
 	NE_BOUNDS,	/* x y w h [zoomed]: the window's content position, size,
 			 * and maximized state (sent on open, move, resize, maximize, tile) */
+	NE_CONTEXT,	/* x y: the right button (or Ctrl-click) pressed in the
+			 * window; answer NP_CONTEXTMENU to show a menu there */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */

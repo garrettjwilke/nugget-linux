@@ -57,6 +57,13 @@ in all.
 
 ## The calls
 
+Right-click menus for apps are in the SDK too: `NUG_CONTEXT` comes with the
+window-local `x`, `y` of a right-click (or Ctrl-click); answer it with
+`nug_context_clear()`, one `nug_context_item(label, id)` per item (`NULL` or
+`"-"` for a separator) and `nug_context_show()`. The chosen item comes back as
+`NUG_MENU` with its `id` in `x`. The desktop also has `NUG_MULTI` apps that
+can open several windows.
+
 | Call | |
 |---|---|
 | `nug_init()` | 0, or -1 if the desktop didn't start this program |

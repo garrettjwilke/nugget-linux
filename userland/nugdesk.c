@@ -37,7 +37,9 @@
  * NUGDESK_SCRIPT=file: mouse and keys from a file instead, a line each,
  * for testing in MAME (whose mouse a script can't move):
  *   move X Y      the pointer to X, Y
- *   down / up     the button
+ *   down / up     the left button
+ *   rdown / rup   the right button
+ *   rclick        a right click
  *   dbl           a double click
  *   key TEXT      typed (\n, \r, \e, \\ as in C; \cX Control-X)
  *   wait MS       before the next line
@@ -358,9 +360,11 @@ static void tl(const char *a, const char *b)
 
 static int quit;
 static int button;			/* the mouse's, as last seen */
+static int mouse_rdown;			/* right button (or Ctrl-click) down: a right click */
 struct win;
 static void open_menu_at(struct win *owner, int which);
 static void close_menu(void);
+static void open_context(int x, int y, void (*build)(void), void (*choose)(int, int));
 
 /* Screensaver: a few built-in flashing patterns for old CRTs, after the
  * screen has been idle for saver_secs (0: never). The mouse speed is a
@@ -2117,6 +2121,7 @@ struct win_ops {
 	const char *app;			/* a built-in app's: its name (the menu bar's) */
 	const char *const *mnames;		/* (and the titles of its menus there) */
 	void (*moved)(struct win *w);		/* window moved to a new (x, y) */
+	void (*right)(struct win *w, int x, int y);	/* right-click in the content */
 };
 
 /* a window's menus: its titles (where they are on the screen), each built
@@ -3204,10 +3209,18 @@ static const char *const mtitles[NMENUS] = { NULL, "Edit" };	/* 0: the triangle 
 #define NBAR		NMENUS
 #endif
 static int mtitle_x[NBAR], mtitle_w[NBAR];
-static struct mitem mitems[20];
+static struct mitem mitems[24];
 static int menu_n, menu_x, menu_y = MBH - 1, menu_w, menu_h;
 static struct win *menu_owner;	/* whose menu: NULL the menu bar's */
 static int open_menu = -1, menu_hot = -1, menu_tracking, menu_sticky;
+#define CTX_MENU	1000		/* (open_menu's value for a popup context menu) */
+static int menu_ctx;			/* a context menu is open (not the bar's) */
+static int ctx_x, ctx_y;		/* where it opened (the pointer's screen place) */
+static void (*ctx_build_cb)(void);	/* fills mitems for it */
+static void (*ctx_choose_cb)(int item, int arg);	/* what its item chose */
+static short ctx_ids[24];		/* (an app's items' ids) */
+static struct appc *ctx_app_c;
+static int ctx_app_winid;
 static u8 *menu_under;		/* what's under the open menu */
 static int under_bx, under_bw;	/* its bytes: from, how many */
 
@@ -3234,7 +3247,7 @@ static const struct app {
 	void (*run)(void);
 	int multi;			/* (future: more than one allowed) */
 } apps[] = {
-	{ "File Browser", files_app },
+	{ "File Browser", files_app, 1 },
 #ifdef EDITOR
 #endif
 #ifdef FLOPPIES
@@ -6728,6 +6741,17 @@ static int shift_state(void)
 static void nugedit_open(int drive, const char *path);
 #endif
 static void folder_open(int vol, const char *path, const char *name);
+static void folder_open_ex(int vol, const char *path, const char *name, int force);
+static void try_close(struct win *w);
+#ifdef FINDER
+static void folder_right(struct win *w, int x, int y);
+static void fm_clip_set(struct win *w, int cut);
+static void fm_paste(struct win *w);
+static void fm_delete(struct win *w);
+static void fm_new_folder(struct win *w);
+static void fm_new_window(struct win *w);
+static void fm_select_all(struct win *w);
+#endif
 static void drag_start(struct win *w, int item, int desk);
 static void mac_open_file(struct folder *f, struct item *it);
 #ifdef FINDER
@@ -7108,16 +7132,52 @@ static void folder_click(struct win *w, int x, int y, int dbl)
 #endif
 }
 
+#ifdef FINDER
+static const char *const fm_bar[] = { "File", "Edit", "View", NULL };
+static int fm_mtitle(struct win *w, int x, int y);
+static void fm_mbuild(struct win *w, int t, int *x, int *y);
+static void fm_mtitle_draw(struct win *w, int t, int inv);
+static void fm_mchoose(struct win *w, int t, int item);
+static const struct wmenus fm_menus = { fm_mtitle, fm_mbuild, fm_mtitle_draw, fm_mchoose };
+#endif
+
 static void folder_key(struct win *w, const char *s, int n)
 {
 	struct folder *f = w->data;
 
 	if (n != 1)
 		return;
+#ifdef FINDER
+	switch (s[0]) {
+	case 'W' - '@':				/* Command-W: close */
+		win_close(w);
+		return;
+	case 'O' - '@':				/* Command-O: open */
+		if (f->sel >= 0)
+			open_item(w, f->sel);
+		return;
+	case 'N' - '@':				/* Command-N: new window */
+		fm_new_window(w);
+		return;
+	case 'C' - '@':				/* Command-C: copy */
+		fm_clip_set(w, 0);
+		return;
+	case 'X' - '@':				/* Command-X: cut */
+		fm_clip_set(w, 1);
+		return;
+	case 'V' - '@':				/* Command-V: paste */
+		fm_paste(w);
+		return;
+	case 'A' - '@':				/* Command-A: select all */
+		fm_select_all(w);
+		return;
+	}
+#else
 	if (s[0] == 'W' - '@')			/* Command-W */
 		win_close(w);
 	else if (s[0] == 'O' - '@' && f->sel >= 0)	/* Command-O */
 		open_item(w, f->sel);
+#endif
 }
 
 static void home_cfg_dir(void)
@@ -7198,8 +7258,15 @@ static void folder_resized(struct win *w)
 	fgeom_save(w);
 }
 
+#ifdef FINDER
+static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close, folder_click,
+					   NULL, folder_resized, .menus = &fm_menus,
+					   .app = "File Browser", .mnames = fm_bar,
+					   .right = folder_right };
+#else
 static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close, folder_click,
 					   NULL, folder_resized, .app = "File Browser" };
+#endif
 
 #ifdef FINDER
 /* the desktop has the focus: clicked since a window was (or none is open) */
@@ -7321,22 +7388,24 @@ static void folder_show(struct win *w)
 	win_add(w);
 }
 
-static void folder_open(int vol, const char *path, const char *name)
+static void folder_open_ex(int vol, const char *path, const char *name, int force)
 {
 	struct win *w;
 	struct folder *f;
 	int i;
 
-	for (i = 0; i < NPEND; i++)		/* (asked for already, its listing to come) */
-		if (pend_win[i] && ((struct folder *)pend_win[i]->data)->vol == vol &&
-		    !strcmp(((struct folder *)pend_win[i]->data)->path, path))
-			return;
-	for (i = 0; i < nwins; i++)		/* already open: to the front */
-		if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->vol == vol &&
-		    !strcmp(((struct folder *)wins[i]->data)->path, path)) {
-			win_present(wins[i]);
-			return;
-		}
+	if (!force) {
+		for (i = 0; i < NPEND; i++)	/* (asked for already, its listing to come) */
+			if (pend_win[i] && ((struct folder *)pend_win[i]->data)->vol == vol &&
+			    !strcmp(((struct folder *)pend_win[i]->data)->path, path))
+				return;
+		for (i = 0; i < nwins; i++)	/* already open: to the front */
+			if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->vol == vol &&
+			    !strcmp(((struct folder *)wins[i]->data)->path, path)) {
+				win_present(wins[i]);
+				return;
+			}
+	}
 	w = new_win(5 * CELLW + SBW, 3 * CELLH + 4, name, &folder_ops);
 	f = calloc(1, sizeof(*f));
 	if (!w || !f) {
@@ -7373,12 +7442,25 @@ static void folder_open(int vol, const char *path, const char *name)
 	folder_show(w);
 }
 
+static void folder_open(int vol, const char *path, const char *name)
+{
+	folder_open_ex(vol, path, name, 0);
+}
+
 static void files_app(void)
 {
+	struct win *w = front();
+
+	if (w && w->ops == &folder_ops) {
+		struct folder *f = w->data;
+
+		folder_open_ex(f->vol, f->path, w->title, 1);
+		return;
+	}
 	if (dicons[HOME_VOL].state == VS_UNIX)
-		folder_open(HOME_VOL, dicons[HOME_VOL].path, dicons[HOME_VOL].name);
+		folder_open_ex(HOME_VOL, dicons[HOME_VOL].path, dicons[HOME_VOL].name, 1);
 	else
-		folder_open(0, dicons[0].path, dicons[0].name);
+		folder_open_ex(0, dicons[0].path, dicons[0].name, 1);
 }
 
 /* a folder window, by its serial number (it may have gone meanwhile) */
@@ -8870,6 +8952,8 @@ static struct drop {
 	int fvol, tvol, kind;
 	char from[180], to[200], name[32];
 	struct win *wait;
+	u8 copy;			/* copy even within the same disk (paste's Copy) */
+	u8 result;			/* (its outcome: 1 done, for a queued cut's delete) */
 } dp;
 
 static int drag_hl(void) { return drag.active ? drag.hl_desk : -1; }
@@ -9213,6 +9297,7 @@ static void drop_end(int ok_, const char *verb)
 {
 	char m[80];
 
+	dp.result = ok_ ? 1 : 0;
 	/* (a copy changes only where it went) */
 	after_change(dp.tvol, !strcmp(verb, "copied") ? dp.tvol : dp.fvol);
 	if (!ok_) {
@@ -9261,7 +9346,7 @@ static void do_op(void)
 #endif
 	loc_of(dp.fvol, dp.from, lf);
 	loc_of(dp.tvol, dp.to, lt);
-	if (dp.fvol == dp.tvol) {		/* within a disk: moved */
+	if (dp.fvol == dp.tvol && !dp.copy) {	/* within a disk: moved */
 		if (!is_mac(dp.fvol)) {
 			drop_end(rename(dp.from, dp.to) == 0, "moved");
 			return;
@@ -9290,6 +9375,7 @@ static void do_op(void)
 
 static void deleted_end(int ok_)
 {
+	dp.result = ok_ ? 1 : 0;
 	after_change(dp.fvol, dp.fvol);
 	if (!ok_)
 		alert("It couldn't all be deleted.", "OK", NULL, NULL);
@@ -10519,6 +10605,682 @@ static void ren_moved(int x)
 {
 	if (ren.drag && nf_drag(&ren.f, tbox_index(&ren.f, x - ren_x())))
 		ren_redraw();
+}
+
+/* ---- File Browser: File/Edit/View menus, context menu, clipboard, operations ---- */
+
+#define FMCLIP	"/tmp/.fmclip"
+
+enum {
+	FM_ACT_OPEN = 1, FM_ACT_RENAME, FM_ACT_COPY, FM_ACT_CUT, FM_ACT_PASTE,
+	FM_ACT_DELETE, FM_ACT_NEWFOLDER, FM_ACT_NEWWIN, FM_ACT_CLOSEWIN,
+	FM_ACT_SELALL,
+	FM_ACT_VIEW_ICONS = 20, FM_ACT_VIEW_LIST, FM_ACT_SORT_NAME, FM_ACT_SORT_SIZE,
+	FM_ACT_SORT_KIND
+};
+
+static int fm_clip_exists(void) { return access(FMCLIP, F_OK) == 0; }
+
+/* ---- the file manager's operation queue (copy/cut/paste/delete) ---- */
+
+#define FMQ_MAX		32
+enum { FMQ_COPY = 1, FMQ_MOVE, FMQ_TRASH, FMQ_REMOVE };
+struct fmqent {
+	int fvol, tvol, kind, op;
+	u8 needs;			/* only if the previous op succeeded */
+	char from[180], to[200], name[32];
+};
+static struct {
+	struct fmqent *e;
+	int n, next, on, cut;
+} fmq;
+static int fmq_running;
+static int fmq_last_ok = 1;
+
+static void fmq_reset(int cut)
+{
+	free(fmq.e);
+	fmq.e = NULL;
+	fmq.n = fmq.next = 0;
+	fmq.on = 0;
+	fmq.cut = cut;
+	fmq_running = 0;
+	fmq_last_ok = 1;
+}
+
+static void fmq_clear(void)
+{
+	free(fmq.e);
+	fmq.e = NULL;
+	fmq.n = fmq.next = fmq.on = fmq.cut = 0;
+	fmq_running = 0;
+}
+
+static struct fmqent *fmq_add(int fvol, int tvol, int kind, int op, const char *from,
+			      const char *to, const char *name, int needs)
+{
+	struct fmqent *e;
+
+	if (!fmq.e || fmq.n >= FMQ_MAX)
+		return NULL;
+	e = &fmq.e[fmq.n++];
+	memset(e, 0, sizeof(*e));
+	e->fvol = fvol;
+	e->tvol = tvol;
+	e->kind = kind;
+	e->op = op;
+	e->needs = (u8)needs;
+	strncpy(e->from, from ? from : "", sizeof(e->from) - 1);
+	strncpy(e->to, to ? to : "", sizeof(e->to) - 1);
+	strncpy(e->name, name ? name : "", sizeof(e->name) - 1);
+	return e;
+}
+
+/* each loop: the next of the queue, once the last operation is through */
+static void fmq_step(void)
+{
+	struct fmqent *e;
+
+	if (!fmq.on || !fmq.e)
+		return;
+	if (fmq_running) {
+		if (grp_busy())
+			return;
+		fmq_running = 0;
+		fmq_last_ok = dp.result != 0;
+	}
+	if (fmq.next >= fmq.n) {
+		int cut = fmq.cut;
+
+		fmq_clear();
+		if (cut)
+			unlink(FMCLIP);
+		return;
+	}
+	e = &fmq.e[fmq.next++];
+	if (e->needs && !fmq_last_ok)
+		return;
+	memset(&dp, 0, sizeof(dp));
+	dp.fvol = e->fvol;
+	dp.tvol = e->tvol;
+	dp.kind = e->kind;
+	strcpy(dp.from, e->from);
+	strcpy(dp.to, e->to);
+	strcpy(dp.name, e->name);
+	dp.copy = e->op == FMQ_COPY;
+	dp.result = 0;
+	fmq_running = 1;
+	switch (e->op) {
+	case FMQ_COPY:
+	case FMQ_MOVE:
+		if (is_mac(dp.tvol)) {
+			char l[210];
+
+			loc_of(dp.tvol, dp.to, l);
+			hfs_ask(there_mac, 0, "s", l, NULL);
+		} else {
+			struct stat st;
+
+			there(lstat(dp.to, &st) == 0);
+		}
+		break;
+	case FMQ_TRASH:
+		to_trash();
+		break;
+	case FMQ_REMOVE:
+		dp.wait = wait_open("Deleting...");
+		delete_at(dp.fvol, dp.from, deleted_job, deleted);
+		break;
+	}
+}
+
+static int fm_selected(struct folder *f, int i)
+{
+	return f->items[i].picked || i == f->sel;
+}
+
+static int fm_sel_count(struct folder *f)
+{
+	int i, n = 0;
+
+	for (i = 0; i < f->n; i++)
+		if (fm_selected(f, i))
+			n++;
+	return n;
+}
+
+static int fm_sel_first(struct folder *f)
+{
+	int i;
+
+	for (i = 0; i < f->n; i++)
+		if (fm_selected(f, i))
+			return i;
+	return -1;
+}
+
+static void fm_select_all(struct win *w)
+{
+	struct folder *f = w->data;
+	int i;
+
+	picks_clear();
+	for (i = 0; i < f->n; i++)
+		f->items[i].picked = 1;
+	f->sel = f->n ? 0 : -1;
+	win_redraw(w);
+}
+
+static void fm_clip_set(struct win *w, int cut)
+{
+	struct folder *f = w->data;
+	char hdr[2], line[280];
+	int fd, i, n = 0;
+
+	if (f->vol == TRASH)
+		return;
+	if ((fd = open(FMCLIP, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) {
+		alert("The clipboard couldn't be written.", "OK", NULL, NULL);
+		return;
+	}
+	hdr[0] = cut ? 'X' : 'C';
+	hdr[1] = '\n';
+	write(fd, hdr, 2);
+	for (i = 0; i < f->n; i++) {
+		char *q = line;
+		struct item *it = &f->items[i];
+
+		if (!fm_selected(f, i))
+			continue;
+		q = put_num(q, f->vol, 0);
+		*q++ = '\t';
+		q = put_num(q, it->kind, 0);
+		*q++ = '\t';
+		q = put_str(q, f->path);
+		*q++ = '\t';
+		q = put_str(q, it->name);
+		*q++ = '\n';
+		write(fd, line, q - line);
+		n++;
+	}
+	close(fd);
+	if (!n)
+		unlink(FMCLIP);
+}
+
+static void fm_uniq_name(struct folder *f, const char *base, char *out, int n)
+{
+	int k = 2, i, used;
+
+	for (;;) {
+		char suf[8], *q = suf;
+
+		strncpy(out, base, n - 8);
+		out[n - 8] = 0;
+		*q++ = ' ';
+		q = put_num(q, k, 0);
+		strncat(out, suf, n - strlen(out) - 1);
+		used = 0;
+		for (i = 0; i < f->n; i++)
+			if (!strcasecmp(f->items[i].name, out)) {
+				used = 1;
+				break;
+			}
+		if (!used)
+			return;
+		k++;
+	}
+}
+
+static int fm_nested(const char *from, const char *to)
+{
+	int n = strlen(from);
+
+	return !strncmp(from, to, n) && (to[n] == '/' || to[n] == ':');
+}
+
+static int fm_split4(char *line, char *out[4])
+{
+	int n = 0;
+	char *p = line;
+
+	while (n < 4) {
+		char *t;
+
+		out[n++] = p;
+		t = strchr(p, '\t');
+		if (!t)
+			return 0;
+		*t = 0;
+		p = t + 1;
+	}
+	return 1;
+}
+
+static void fm_paste(struct win *w)
+{
+	struct folder *f = w->data;
+	char *buf, *p;
+	char line[320];
+	int fd, n;
+
+	if (f->vol == TRASH || !writable(f->vol)) {
+		alert(f->vol == 0 ? "The Nugget disk can't be changed." :
+		      "That disk is locked: nothing can be put on it.", "OK", NULL, NULL);
+		return;
+	}
+	if ((fd = open(FMCLIP, O_RDONLY)) < 0)
+		return;
+	if (!(buf = malloc(2049))) {
+		close(fd);
+		return;
+	}
+	n = read(fd, buf, 2048);
+	close(fd);
+	buf[n > 0 ? n : 0] = 0;
+	if (n < 2 || buf[1] != '\n' || (buf[0] != 'C' && buf[0] != 'X')) {
+		free(buf);
+		return;
+	}
+	fmq_reset(buf[0] == 'X');
+	fmq.e = calloc(FMQ_MAX, sizeof(*fmq.e));
+	if (!fmq.e) {
+		free(buf);
+		return;
+	}
+	p = buf + 2;
+	while (*p && fmq.n < FMQ_MAX) {
+		char *eol = strchr(p, '\n'), *fld[4];
+		int cut = buf[0] == 'X';
+
+		if (!eol)
+			eol = p + strlen(p);
+		n = eol - p;
+		if (n >= (int)sizeof(line))
+			n = sizeof(line) - 1;
+		memcpy(line, p, n);
+		line[n] = 0;
+		p = *eol ? eol + 1 : eol;
+		if (!fm_split4(line, fld))
+			continue;
+		{
+			int fvol = atoi_(fld[0]), kind = atoi_(fld[1]);
+			char *dir = fld[2], *name = fld[3];
+			char from[180], to[200], uname[32];
+			int op;
+
+			child_of(fvol, from, dir, name);
+			if (fvol == f->vol && !strcmp(dir, f->path) && cut)
+				continue;	/* cut/paste in the same folder: no-op */
+			if (!cut && fvol == f->vol && !strcmp(dir, f->path)) {
+				fm_uniq_name(f, name, uname, sizeof(uname));
+				name = uname;
+			}
+			child_of(f->vol, to, f->path, name);
+			if (kind == K_FOLDER && fvol == f->vol && fm_nested(from, to))
+				continue;
+			if (cut && fvol == f->vol)
+				op = FMQ_MOVE;
+			else {
+				op = FMQ_COPY;
+				if (cut) {	/* across disks: copy it, then remove it */
+					if (!fmq_add(fvol, f->vol, kind, FMQ_COPY, from, to, name, 0))
+						break;
+					if (!fmq_add(fvol, fvol, kind, FMQ_REMOVE, from, "", name, 1))
+						break;
+					continue;
+				}
+			}
+			if (!fmq_add(fvol, f->vol, kind, op, from, to, name, 0))
+				break;
+		}
+	}
+	free(buf);
+	if (!fmq.n) {
+		fmq_clear();
+		return;
+	}
+	fmq.on = 1;
+}
+
+static void fm_delete_ok(int yes)
+{
+	if (yes && fmq.e)
+		fmq.on = 1;
+	else
+		fmq_clear();
+}
+
+static void fm_delete(struct win *w)
+{
+	struct folder *f = w->data;
+	int i, keep;
+
+	if (f->vol == TRASH || !writable(f->vol)) {
+		alert(f->vol == 0 ? "The Nugget disk can't be changed." :
+		      "That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
+		return;
+	}
+	keep = f->vol == 1 || is_mac(f->vol);
+	fmq_reset(0);
+	fmq.e = calloc(FMQ_MAX, sizeof(*fmq.e));
+	if (!fmq.e)
+		return;
+	for (i = 0; i < f->n && fmq.n < FMQ_MAX; i++) {
+		char from[180];
+
+		if (!fm_selected(f, i))
+			continue;
+		child_of(f->vol, from, f->path, f->items[i].name);
+		fmq_add(f->vol, f->vol, f->items[i].kind, keep ? FMQ_TRASH : FMQ_REMOVE,
+			from, "", f->items[i].name, 0);
+	}
+	if (!fmq.n) {
+		fmq_clear();
+		return;
+	}
+	if (keep) {
+		fmq.on = 1;
+		return;
+	}
+	{
+		char q[140], nb[8];
+
+		q[0] = 0;
+		put_num(nb, fmq.n, 0)[0] = 0;
+		if (fmq.n == 1) {
+			cat(q, sizeof(q), "Permanently delete \"", fmq.e[0].name, "\"?", (char *)0);
+		} else
+			cat(q, sizeof(q), "Permanently delete these ", nb, " items?", (char *)0);
+		alert(q, "Cancel", "Delete", fm_delete_ok);
+	}
+}
+
+static void fm_mkdir_done(const char *a, int vol)
+{
+#ifdef MACDISK
+	if (!ok(a)) {
+		alert("The folder couldn't be created.", "OK", NULL, NULL);
+		return;
+	}
+#else
+	(void)a;
+#endif
+	after_change(vol, vol);
+}
+
+static void fm_new_folder(struct win *w)
+{
+	struct folder *f = w->data;
+	char name[32], full[180];
+	int k = 1, i, used;
+
+	if (f->vol == TRASH || !writable(f->vol)) {
+		alert(f->vol == 0 ? "The Nugget disk can't be changed." :
+		      "That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
+		return;
+	}
+	for (;;) {
+		if (k == 1)
+			strcpy(name, "New Folder");
+		else {
+			strcpy(name, "New Folder ");
+			put_num(name + 11, k, 0);
+		}
+		used = 0;
+		for (i = 0; i < f->n; i++)
+			if (!strcasecmp(f->items[i].name, name)) {
+				used = 1;
+				break;
+			}
+		if (!used)
+			break;
+		k++;
+	}
+	child_of(f->vol, full, f->path, name);
+	if (is_mac(f->vol)) {
+		char loc[190];
+
+		loc_of(f->vol, full, loc);
+		hfs_ask(fm_mkdir_done, f->vol, "k", loc, NULL);
+		return;
+	}
+	if (mkdir(full, 0755) < 0) {
+		alert("The folder couldn't be created.", "OK", NULL, NULL);
+		return;
+	}
+	after_change(f->vol, f->vol);
+}
+
+static void fm_new_window(struct win *w)
+{
+	struct folder *f = w->data;
+
+	folder_open_ex(f->vol, f->path, w->title, 1);
+}
+
+static void fm_rename_item(struct win *w, int i)
+{
+	struct folder *f = w->data;
+
+	if (i < 0 || i >= f->n || f->vol == TRASH || !writable(f->vol))
+		return;
+	picks_clear();
+	select_only(w, i, -1);
+	ren.pend = 0;
+	ren.serial = f->serial;
+	ren.item = i;
+	ren.desk = -1;
+	ren_start();
+}
+
+/* ---- the File Browser's menu bar (File, Edit, View) ---- */
+
+static void fm_add_key(const char *label, int arg, char key, int enabled)
+{
+	add_mitem(label, A_NONE, arg, enabled);
+	if (menu_n) {
+		mitems[menu_n - 1].key = key;
+		mitems[menu_n - 1].arg = (u8)arg;
+	}
+}
+
+static int fm_mtitle(struct win *w, int x, int y) { (void)w; (void)x; (void)y; return -1; }
+static void fm_mtitle_draw(struct win *w, int t, int inv) { (void)w; (void)t; (void)inv; }
+
+static void fm_mbuild(struct win *w, int t, int *x, int *y)
+{
+	struct folder *f = w ? w->data : NULL;
+	int ro, cnt;
+
+	if (!f)
+		return;
+	ro = f->vol == TRASH || !writable(f->vol);
+	cnt = fm_sel_count(f);
+	if (t == 0) {			/* File */
+		fm_add_key("New Window", FM_ACT_NEWWIN, 'N', 1);
+		fm_add_key("New Folder", FM_ACT_NEWFOLDER, 0, !ro);
+		add_mitem("", A_NONE, 0, 0);
+		fm_add_key("Close Window", FM_ACT_CLOSEWIN, 'W', 1);
+	} else if (t == 1) {		/* Edit */
+		fm_add_key("Rename", FM_ACT_RENAME, 0, cnt == 1 && !ro);
+		add_mitem("", A_NONE, 0, 0);
+		fm_add_key("Cut", FM_ACT_CUT, 'X', cnt > 0 && !ro);
+		fm_add_key("Copy", FM_ACT_COPY, 'C', cnt > 0 && f->vol != TRASH);
+		fm_add_key("Paste", FM_ACT_PASTE, 'V', !ro && fm_clip_exists());
+		fm_add_key("Delete", FM_ACT_DELETE, 0, cnt > 0 && !ro);
+		add_mitem("", A_NONE, 0, 0);
+		fm_add_key("Select All", FM_ACT_SELALL, 'A', f->n > 0);
+	} else {			/* View */
+		fm_add_key("as Icons", FM_ACT_VIEW_ICONS, 0, 1);
+		if (menu_n)
+			mitems[menu_n - 1].check = !f->list;
+		fm_add_key("as List", FM_ACT_VIEW_LIST, 0, 1);
+		if (menu_n)
+			mitems[menu_n - 1].check = f->list;
+		add_mitem("", A_NONE, 0, 0);
+		fm_add_key("by Name", FM_ACT_SORT_NAME, 0, 1);
+		if (menu_n)
+			mitems[menu_n - 1].check = f->sortby == 0;
+		fm_add_key("by Size", FM_ACT_SORT_SIZE, 0, 1);
+		if (menu_n)
+			mitems[menu_n - 1].check = f->sortby == 1;
+		fm_add_key("by Kind", FM_ACT_SORT_KIND, 0, 1);
+		if (menu_n)
+			mitems[menu_n - 1].check = f->sortby == 2;
+	}
+	*x = w->x;
+	*y = w->y;
+}
+
+static void fm_mchoose(struct win *w, int t, int item)
+{
+	struct folder *f;
+	int arg;
+
+	(void)t;
+	if (!w || w->ops != &folder_ops)
+		return;
+	f = w->data;
+	arg = mitems[item].arg;
+	switch (arg) {
+	case FM_ACT_NEWWIN:
+		fm_new_window(w);
+		break;
+	case FM_ACT_NEWFOLDER:
+		fm_new_folder(w);
+		break;
+	case FM_ACT_CLOSEWIN:
+		try_close(w);
+		break;
+	case FM_ACT_RENAME:
+		if (fm_sel_count(f) == 1)
+			fm_rename_item(w, fm_sel_first(f));
+		break;
+	case FM_ACT_COPY:
+		fm_clip_set(w, 0);
+		break;
+	case FM_ACT_CUT:
+		fm_clip_set(w, 1);
+		break;
+	case FM_ACT_PASTE:
+		fm_paste(w);
+		break;
+	case FM_ACT_DELETE:
+		fm_delete(w);
+		break;
+	case FM_ACT_SELALL:
+		fm_select_all(w);
+		break;
+	case FM_ACT_VIEW_ICONS:
+	case FM_ACT_VIEW_LIST:
+		f->list = arg == FM_ACT_VIEW_LIST;
+		f->sel = -1;
+		f->scroll = 0;
+		win_redraw(w);
+		break;
+	case FM_ACT_SORT_NAME:
+	case FM_ACT_SORT_SIZE:
+	case FM_ACT_SORT_KIND:
+		f->sortby = arg == FM_ACT_SORT_NAME ? 0 : arg == FM_ACT_SORT_SIZE ? 1 : 2;
+		sort_items(f);
+		f->sel = -1;
+		f->scroll = 0;
+		win_redraw(w);
+		break;
+	}
+}
+
+/* ---- the File Browser's right-click menu ---- */
+
+static struct win *fm_ctx_w;
+static int fm_ctx_item = -1;
+
+static void fm_ctx_build(void)
+{
+	struct win *w = fm_ctx_w;
+	struct folder *f;
+	int ro, cnt;
+
+	if (!w || w->ops != &folder_ops)
+		return;
+	f = w->data;
+	ro = f->vol == TRASH || !writable(f->vol);
+	cnt = fm_sel_count(f);
+	if (fm_ctx_item >= 0 && fm_ctx_item < f->n) {
+		add_mitem("Open", A_NONE, FM_ACT_OPEN, cnt <= 1);
+		add_mitem("", A_NONE, 0, 0);
+		fm_add_key("Rename", FM_ACT_RENAME, 0, cnt == 1 && !ro);
+		fm_add_key("Copy", FM_ACT_COPY, 0, f->vol != TRASH);
+		fm_add_key("Cut", FM_ACT_CUT, 0, !ro);
+		fm_add_key("Paste", FM_ACT_PASTE, 0, !ro && fm_clip_exists());
+		add_mitem("", A_NONE, 0, 0);
+		fm_add_key("Delete", FM_ACT_DELETE, 0, !ro);
+	} else {
+		fm_add_key("New Folder", FM_ACT_NEWFOLDER, 0, !ro);
+		fm_add_key("Paste", FM_ACT_PASTE, 0, !ro && fm_clip_exists());
+	}
+}
+
+static void fm_ctx_choose(int item, int arg)
+{
+	struct win *w = fm_ctx_w;
+	struct folder *f;
+
+	(void)item;
+	if (!w || w->ops != &folder_ops)
+		return;
+	f = w->data;
+	switch (arg) {
+	case FM_ACT_OPEN:
+		if (fm_ctx_item >= 0 && fm_ctx_item < f->n)
+			open_item(w, fm_ctx_item);
+		break;
+	case FM_ACT_RENAME:
+		fm_rename_item(w, fm_ctx_item);
+		break;
+	case FM_ACT_COPY:
+		fm_clip_set(w, 0);
+		break;
+	case FM_ACT_CUT:
+		fm_clip_set(w, 1);
+		break;
+	case FM_ACT_PASTE:
+		fm_paste(w);
+		break;
+	case FM_ACT_DELETE:
+		fm_delete(w);
+		break;
+	case FM_ACT_NEWFOLDER:
+		fm_new_folder(w);
+		break;
+	}
+}
+
+static void folder_right(struct win *w, int x, int y)
+{
+	struct folder *f = w->data;
+	int i, sx = f_side(w);
+
+	if (sx && x < sx)
+		return;
+	if (x >= w->w - SBW)
+		return;
+	if (f->list && y < LHDR)
+		return;
+	i = hit_item(w, x, y);
+	if (i >= 0) {
+		if (!(f->items[i].picked || i == f->sel)) {
+			picks_clear();
+			select_only(w, i, -1);
+		}
+	} else {
+		picks_clear();
+		select_only(w, -1, -1);
+	}
+	fm_ctx_w = w;
+	fm_ctx_item = i;
+	open_context(mx, my, fm_ctx_build, fm_ctx_choose);
 }
 #endif
 
@@ -20496,10 +21258,13 @@ struct awin {
 	short *hot;			/* (NP_HOT: x0 y0 x1 y1 shape, each; the
 					 * window's terms) */
 	int nhot;
+	short rcx, rcy;			/* (the last right-click, window's terms) */
 };
 
 /* an NE_MOVE held back (aw_tick): the loop's wait short till it's sent */
 static int move_held;
+
+static void app_context_menu(struct appc *c, struct win *w, const u8 *p, int len);
 
 static struct appc appcs[NAPPC];
 #ifdef APPDISK
@@ -20848,9 +21613,21 @@ static void aw_key(struct win *w, const char *s, int n)
 	}
 }
 
+static void aw_context(struct win *w, int x, int y)
+{
+	struct awin *a = w->data;
+	short f[2] = { x, y };
+
+	a->rcx = x;
+	a->rcy = y;
+	if (a->c)
+		app_send(a->c, NE_CONTEXT, a->id, f, 2, NULL, 0);
+}
+
 static const struct win_ops aw_ops = {
 	.draw = aw_draw, .key = aw_key, .close = aw_close, .click = aw_click,
-	.tick = aw_tick, .resized = aw_resized, .up = aw_up, .moved = aw_moved
+	.tick = aw_tick, .resized = aw_resized, .up = aw_up, .moved = aw_moved,
+	.right = aw_context
 };
 
 #ifdef APPMENUS
@@ -22864,6 +23641,11 @@ again:
 			break;
 		}
 #endif
+		case NP_CONTEXTMENU:
+			app_flush(c, 1);
+			if (w)
+				app_context_menu(c, w, m + 4, len - 4);
+			break;
 		case NP_DISK: {		/* a request for the disk helper */
 #ifdef MACDISK
 			char req[200];
@@ -24240,6 +25022,7 @@ static unsigned menu_sig(void)
 
 	h = (h ^ (unsigned)open_menu) * 16777619u;
 	h = (h ^ (unsigned)(menu_owner != NULL)) * 16777619u;
+	h = (h ^ (unsigned)menu_ctx) * 16777619u;
 	h = (h ^ (unsigned)(menu_x << 16 | menu_y)) * 16777619u;
 	h = (h ^ (unsigned)(menu_w << 16 | menu_h)) * 16777619u;
 	h = (h ^ (unsigned)menu_hot) * 16777619u;
@@ -24388,11 +25171,17 @@ static void close_menu(void)
 		menu_under = NULL;
 	}
 	clip = R(0, 0, SW, SH);
-	if (menu_owner)
-		menu_owner->ops->menus->title(menu_owner, open_menu, 0);
-	else
-		draw_title(open_menu, 0);
+	if (!menu_ctx) {
+		if (menu_owner)
+			menu_owner->ops->menus->title(menu_owner, open_menu, 0);
+		else
+			draw_title(open_menu, 0);
+	}
 	open_menu = menu_hot = -1;
+	if (menu_ctx) {
+		menu_ctx = 0;
+		ctx_build_cb = NULL;
+	}
 	menu_tracking = menu_sticky = 0;
 	if (!under_bw)
 		repaint(b);
@@ -24411,7 +25200,12 @@ static void menu_layout(struct win *owner, int which)
 
 	menu_owner = owner;
 	menu_n = 0;
-	if (owner)
+	if (menu_ctx) {
+		menu_x = ctx_x;
+		menu_y = ctx_y;
+		if (ctx_build_cb)
+			ctx_build_cb();
+	} else if (owner)
 		owner->ops->menus->build(owner, which, &menu_x, &menu_y);
 	else {
 		build_menu(which);
@@ -24430,6 +25224,10 @@ static void menu_layout(struct win *owner, int which)
 		menu_x = SW - menu_w;
 	if (menu_y + menu_h > SH)
 		menu_y = SH - menu_h;
+	if (menu_x < 0)
+		menu_x = 0;
+	if (menu_y < 0)
+		menu_y = 0;
 }
 
 /* a menu opened: the menu bar's (owner NULL), or a window's */
@@ -24466,11 +25264,140 @@ static void open_menu_n(int which)
 	open_menu_at(NULL, which);
 }
 
+/*
+ * A context menu (right-click): a popup at x, y (screen terms). build fills
+ * mitems (the caller's labels), choose gets the item chosen (and its arg).
+ * It is the same menu the bar's is: one open at a time, the items taken
+ * with the mouse (or a click outside closes it).
+ */
+static void open_context(int x, int y, void (*build)(void), void (*choose)(int, int))
+{
+	struct rect b;
+	int by;
+
+	close_menu();
+	menu_ctx = 1;
+	ctx_build_cb = build;
+	ctx_choose_cb = choose;
+	ctx_x = x;
+	ctx_y = y;
+	menu_layout(NULL, CTX_MENU);
+	ctx_build_cb = NULL;
+	if (!menu_n) {
+		menu_ctx = 0;
+		ctx_choose_cb = NULL;
+		return;
+	}
+	open_menu = CTX_MENU;
+	menu_hot = -1;
+	b = menu_rect();
+	ptr_hide_r(R(0, 0, SW, b.y1));
+	under_bx = b.x0 >> 3;
+	under_bw = ((b.x1 + 7) >> 3) - under_bx;
+	menu_under = malloc(under_bw * (b.y1 - b.y0));
+	if (menu_under)
+		for (by = b.y0; by < b.y1; by++)
+			memcpy(menu_under + (by - b.y0) * under_bw, fb + by * STRIDE + under_bx, under_bw);
+	else
+		under_bw = 0;
+	clip = R(0, 0, SW, SH);
+	draw_menu();
+}
+
+/* an app's NP_CONTEXTMENU: the SDK sends items; shown at its last click */
+static void open_ctx_ready(int x, int y, void (*choose)(int, int))
+{
+	struct rect b;
+	int by;
+
+	close_menu();
+	menu_ctx = 1;
+	ctx_build_cb = NULL;
+	ctx_choose_cb = choose;
+	ctx_x = x;
+	ctx_y = y;
+	menu_layout(NULL, CTX_MENU);
+	if (!menu_n) {
+		menu_ctx = 0;
+		ctx_choose_cb = NULL;
+		return;
+	}
+	open_menu = CTX_MENU;
+	menu_hot = -1;
+	b = menu_rect();
+	ptr_hide_r(R(0, 0, SW, b.y1));
+	under_bx = b.x0 >> 3;
+	under_bw = ((b.x1 + 7) >> 3) - under_bx;
+	menu_under = malloc(under_bw * (b.y1 - b.y0));
+	if (menu_under)
+		for (by = b.y0; by < b.y1; by++)
+			memcpy(menu_under + (by - b.y0) * under_bw, fb + by * STRIDE + under_bx, under_bw);
+	else
+		under_bw = 0;
+	clip = R(0, 0, SW, SH);
+	draw_menu();
+}
+
+static void app_ctx_choose(int item, int arg)
+{
+	struct appc *c = ctx_app_c;
+	short id = arg >= 0 && arg < 24 ? ctx_ids[arg] : 0;
+
+	(void)item;
+	if (!id || !c || c->in < 0)
+		return;
+	{
+		short f[1] = { id };
+
+		app_send(c, NE_MENU, ctx_app_winid, f, 1, NULL, 0);
+	}
+}
+
+/* NP_CONTEXTMENU: an app's popup menu (records as NP_MENUS's items) */
+static void app_context_menu(struct appc *c, struct win *w, const u8 *p, int len)
+{
+	struct awin *a = w->data;
+	int i = 0;
+
+	close_menu();
+	menu_n = 0;
+	while (p && i + 5 <= len && menu_n < 24) {
+		int id = p[i] << 8 | p[i + 1], flags = p[i + 3], l = p[i + 4];
+		char lab[32];
+		int k = l < 31 ? l : 31;
+
+		if (i + 5 + l > len)
+			break;
+		if (l == 0 || (l == 1 && p[i + 5] == '-')) {
+			add_mitem("", A_NONE, 0, 0);
+		} else {
+			memcpy(lab, p + i + 5, k);
+			lab[k] = 0;
+			add_mitem(lab, A_NONE, menu_n, (flags & NPM_ON) != 0);
+			if (menu_n) {
+				int idx = menu_n - 1;
+
+				ctx_ids[idx] = (short)id;
+				mitems[idx].arg = (u8)idx;
+				mitems[idx].check = (flags & NPM_CHECK) != 0;
+			}
+		}
+		i += 5 + l;
+	}
+	if (!menu_n)
+		return;
+	ctx_app_c = c;
+	ctx_app_winid = a->id;
+	open_ctx_ready(w->x + a->rcx, w->y + a->rcy, app_ctx_choose);
+}
+
 /* the title under the pointer, of the open menu's owner (the bar's) */
 static int mtitle_at(int x, int y);
 
 static int open_title_at(int x, int y)
 {
+	if (menu_ctx)
+		return -1;
 	if (menu_owner)
 		return menu_owner->ops->menus->title_at(menu_owner, x, y);
 	return mtitle_at(x, y);
@@ -24706,9 +25633,15 @@ static void do_mitem(int i)
 {
 	struct mitem m = mitems[i];
 	struct win *owner = menu_owner;
-	int t = open_menu;
+	int t = open_menu, wasctx = menu_ctx;
+	void (*cc)(int, int) = ctx_choose_cb;
 
 	close_menu();
+	if (wasctx) {
+		if (cc)
+			cc(i, m.arg);
+		return;
+	}
 	if (owner) {
 		owner->ops->menus->choose(owner, t, i);
 		return;
@@ -25223,6 +26156,11 @@ static void dock_tick(void)
 		dock_hot = -1;
 		return;
 	}
+	if (open_menu >= 0) {
+		if (dock_shown)
+			dock_hide_at = 0;
+		return;
+	}
 	if (!dock_autohide) {
 		dock_shown = 1;
 		return;
@@ -25249,6 +26187,151 @@ static void dock_tick(void)
 		dock_hide();
 }
 
+
+/* ---- dock right-click: remove a pinned app, or pin a running one ---- */
+
+#ifdef FINDER
+static void prefs_save(void);
+#endif
+
+enum { DOCK_CTX_REMOVE = 1, DOCK_CTX_PIN };
+static int dock_ctx_mode;
+static char dock_ctx_name[24];
+
+static void dock_pin_remove(const char *name)
+{
+	int i;
+
+	for (i = 0; i < ndock_pins; i++)
+		if (!strcasecmp(dock_pins[i], name)) {
+			memmove(dock_pins[i], dock_pins[i + 1],
+				(ndock_pins - i - 1) * sizeof(dock_pins[0]));
+			ndock_pins--;
+			dock_pins_init = 1;
+			dock_dirty = 1;
+			dock_changed();
+#ifdef FINDER
+			prefs_save();
+#endif
+			return;
+		}
+}
+
+static void dock_pin_add(const char *name)
+{
+	if (ndock_pins >= DOCK_MAXPINS)
+		return;
+	strncpy(dock_pins[ndock_pins], name, sizeof(dock_pins[0]) - 1);
+	dock_pins[ndock_pins][sizeof(dock_pins[0]) - 1] = 0;
+	ndock_pins++;
+	dock_pins_init = 1;
+	dock_dirty = 1;
+	dock_changed();
+#ifdef FINDER
+	prefs_save();
+#endif
+}
+
+static void dock_ctx_build(void)
+{
+	if (dock_ctx_mode == DOCK_CTX_REMOVE)
+		add_mitem("Remove App from Dock", A_NONE, DOCK_CTX_REMOVE, 1);
+	else if (dock_ctx_mode == DOCK_CTX_PIN)
+		add_mitem("Pin to Dock", A_NONE, DOCK_CTX_PIN, 1);
+}
+
+static void dock_ctx_choose(int item, int arg)
+{
+	(void)item;
+	if (arg == DOCK_CTX_REMOVE)
+		dock_pin_remove(dock_ctx_name);
+	else if (arg == DOCK_CTX_PIN)
+		dock_pin_add(dock_ctx_name);
+}
+
+static void dock_context_show(int i)
+{
+	dock_sync();
+	if (i < 0 || i >= dock_n)
+		return;
+	if (dock_ents[i].pinned)
+		dock_ctx_mode = DOCK_CTX_REMOVE;
+	else if (dock_ents[i].running)
+		dock_ctx_mode = DOCK_CTX_PIN;
+	else
+		return;
+	strncpy(dock_ctx_name, dock_ents[i].name, sizeof(dock_ctx_name) - 1);
+	dock_ctx_name[sizeof(dock_ctx_name) - 1] = 0;
+	open_context(mx, my, dock_ctx_build, dock_ctx_choose);
+}
+
+#ifdef FINDER
+static void ren_end(int keep);
+static int ren_hit(int x, int y);
+#endif
+
+static void right_mouse_down(void)
+{
+	struct win *m = modal();
+	int i;
+
+	if (dock_edit)
+		return;
+	if (open_menu >= 0)
+		close_menu();
+	{
+		struct win *nw = ngl_find();
+
+		if (nw) {
+			if (!r_in(w_outer(nw), mx, my))
+				win_close(nw);
+			return;
+		}
+	}
+#ifdef FINDER
+	ren.pend = 0;
+	if (ren.on) {
+		if (ren_hit(mx, my))
+			return;
+		ren_end(1);
+	}
+#endif
+	if (dock_visible() && r_in(dock_full_rect(), mx, my)) {
+		dock_sync();
+		i = dock_item_at(mx, my);
+		if (i >= 0)
+			dock_context_show(i);
+		return;
+	}
+	for (i = nwins - 1; i >= 0; i--) {
+		struct win *w = wins[i];
+
+		if (w->tile || w->shaded || !r_in(w_outer(w), mx, my))
+			continue;
+		if (m && w != m)
+			return;
+		if (!r_in(w_content(w), mx, my)) {
+			win_raise(w);
+			return;
+		}
+		win_raise(w);
+#ifdef FINDER
+		if (desk_focus)
+			dock_dirty = 1;
+		desk_focus = 0;
+#endif
+		if (w->ops->right)
+			w->ops->right(w, mx - w->x, my - w->y);
+		return;
+	}
+	if (m)
+		return;
+#ifdef FINDER
+	desk_focus = 1;
+	desk_focus_w = front();
+	dock_dirty = 1;
+#endif
+}
 
 /* a second click soon after one, at the same place, on the same thing */
 static int double_click(void *on, int ms)
@@ -25278,6 +26361,10 @@ static void mouse_down(void)
 	struct win *m = modal();
 	int i, t;
 
+	if (mouse_rdown) {
+		right_mouse_down();
+		return;
+	}
 	if (dock_edit) {
 		dock_mouse_down();
 		return;
@@ -25575,6 +26662,8 @@ static void mouse_up(void)
 {
 	int i;
 
+	if (mouse_rdown)
+		return;
 	if (dock_mouse_up())
 		return;
 #ifdef FINDER
@@ -25725,6 +26814,8 @@ static void mouse_up(void)
 		front()->ops->up(front(), -1, -1);
 }
 
+static void right_mouse_down(void);
+
 static void pointer_to(int x, int y, int b)
 {
 	if (saver_on) {
@@ -25767,10 +26858,14 @@ static void pointer_to(int x, int y, int b)
 	}
 	if (b && !button) {
 		button = b;
+		/* right button, or Ctrl-click (the console's Command bit) */
+		if ((b & 2) || ((b & 1) && (shift_state() & 4)))
+			mouse_rdown = 1;
 		mouse_down();
 	} else if (!b && button) {
 		button = b;
 		mouse_up();
+		mouse_rdown = 0;
 	}
 }
 
@@ -25866,7 +26961,14 @@ static void script_step(void)
 			pointer_to(mx, my, 1);
 		else if (!strcmp(line, "up"))
 			pointer_to(mx, my, 0);
-		else if (!strcmp(line, "dbl")) {
+		else if (!strcmp(line, "rdown"))
+			pointer_to(mx, my, 2);
+		else if (!strcmp(line, "rup"))
+			pointer_to(mx, my, 0);
+		else if (!strcmp(line, "rclick")) {
+			pointer_to(mx, my, 2);
+			pointer_to(mx, my, 0);
+		} else if (!strcmp(line, "dbl")) {
 			pointer_to(mx, my, 1);
 			pointer_to(mx, my, 0);
 			pointer_to(mx, my, 1);
@@ -26397,10 +27499,10 @@ int main(int argc, char **argv)
 					 * change first, where the pointer was, then the
 					 * moves -- else a click on a menu's title, the mouse
 					 * moved on while it drew, let go over an item) */
-					if ((mbuf[0] & 1) != b) {
+					if ((mbuf[0] & 3) != b) {
 						if (moved)
 							pointer_to(x, y, b);
-						b = mbuf[0] & 1;
+						b = mbuf[0] & 3;
 						pointer_to(mx, my, b);
 						x = mx, y = my;
 						moved = 0;
@@ -26502,6 +27604,7 @@ int main(int argc, char **argv)
 		leases_check();
 #ifdef FINDER
 		grp_step();		/* (several dropped: the next) */
+		fmq_step();		/* (the file manager's copy/cut/paste/delete) */
 #endif
 #ifdef APPMENUS
 		bar_check();

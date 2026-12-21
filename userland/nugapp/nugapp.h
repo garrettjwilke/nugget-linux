@@ -80,6 +80,8 @@ enum {
 			 * in front) */
 	NUG_BOUNDS,	/* window content geometry changed: x, y = pos, x1 = w, y1 = h,
 			 * clicks = maximized (0/1) */
+	NUG_CONTEXT,	/* right button (or Ctrl-click) in the window: x, y; answer
+			 * with a context menu (nug_context_item / nug_context_show) */
 };
 
 #define NUG_POS_AUTO	(-32768)
@@ -239,6 +241,17 @@ void nug_menu_clear(int menu);		/* a menu of yours emptied (to fill again) */
 /* an item that, chosen, comes as the keys sends typed (NUG_KEY): an app
  * that already does it with a key ("N" for New Game) needs no more */
 void nug_item_keys(int menu, const char *label, char key, const char *sends);
+
+/*
+ * Right-click menu: when NUG_CONTEXT comes (x, y in the window), fill a
+ * popup menu with nug_context_item (a label and an id of yours; NULL or "-"
+ * is a line between) and call nug_context_show: it opens at that place, and
+ * the item chosen comes as NUG_MENU with its id (NUG_MENU's x). Clear it
+ * first with nug_context_clear (nug_context_show does that too).
+ */
+void nug_context_clear(void);
+void nug_context_item(const char *label, int id);
+void nug_context_show(void);
 
 /*
  * Help: a Help menu, the bar's last, with "NAME Help...": chosen, the SDK

@@ -246,6 +246,9 @@ static struct nm_item {
 static int nm_n, nm_dirty, nm_sent;
 static int help_menu = -1;		/* (nug_help's Help menu) */
 static int app_menu = -1;		/* (NUG_APP: empty title, under About) */
+static int ctx_win;			/* (the window of the last NUG_CONTEXT) */
+static unsigned char nc_buf[320];	/* (nug_context_item's, until shown) */
+static int nc_n;
 static char about_name[32];		/* (the app's name: the desktop's, with About) */
 static void msg(int op, int win, const short *f, int nf, const void *data, int len);
 
@@ -493,6 +496,48 @@ static void msg(int op, int win, const short *f, int nf, const void *data, int l
 	nout += total;
 }
 
+void nug_context_clear(void) { nc_n = 0; }
+
+void nug_context_item(const char *label, int id)
+{
+	int l = 0, k;
+	unsigned char *p;
+
+	if (!label || !*label || !strcmp(label, "-")) {
+		if (nc_n + 5 > (int)sizeof(nc_buf))
+			return;
+		p = nc_buf + nc_n;
+		p[0] = p[1] = 0;
+		p[2] = 0;
+		p[3] = 0;
+		p[4] = 0;
+		nc_n += 5;
+		return;
+	}
+	while (label[l] && l < 31)
+		l++;
+	if (nc_n + 5 + l > (int)sizeof(nc_buf))
+		return;
+	p = nc_buf + nc_n;
+	p[0] = (unsigned char)(id >> 8);
+	p[1] = (unsigned char)id;
+	p[2] = 0;			/* (no Command-key: a right-click menu) */
+	p[3] = NPM_ON;
+	p[4] = (unsigned char)l;
+	for (k = 0; k < l; k++)
+		p[5 + k] = (unsigned char)label[k];
+	nc_n += 5 + l;
+}
+
+void nug_context_show(void)
+{
+	if (nc_n > 0) {
+		msg(NP_CONTEXTMENU, ctx_win, NULL, 0, nc_buf, nc_n);
+		out_flush();
+	}
+	nc_n = 0;
+}
+
 static void game_mode(int on);
 
 static int field(const unsigned char *m, int i)
@@ -603,6 +648,12 @@ static int parse(struct nug_event *e)
 			wb[e->win].w = e->x1;
 			wb[e->win].h = e->y1;
 		}
+		break;
+	case NE_CONTEXT:
+		e->type = NUG_CONTEXT;
+		ctx_win = e->win;
+		e->x = field(in, 0);
+		e->y = field(in, 1);
 		break;
 	xy:
 		e->x = field(in, 0);

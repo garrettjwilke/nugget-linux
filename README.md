@@ -67,7 +67,16 @@ the screen. It has:
 - a Finder-like file manager that reads and writes Mac (HFS) floppies, with
   a View menu, a Trash that keeps what's put in it until it's emptied, and
   a RAM disk; it's also the **File Browser** app (folder icon) in NugLaunch
-  and the dock
+  and the dock. As the File Browser it has File/Edit/View menus (New Window,
+  New Folder, Close, Rename, Cut, Copy, Paste, Delete, Select All and the
+  icon/list/sort views), and right-click (or Ctrl-click) popup menus on items
+  (Rename, Copy, Cut, Paste, Delete) and on empty space (New Folder, Paste).
+  File operations use a file clipboard, and File > New Window opens another
+  folder window to drag files between
+- right-click (or Ctrl-click) support throughout: a dock icon's popup removes
+  a pinned app (Remove App from Dock) or pins a running unpinned one (Pin to
+  Dock); apps can put up their own context menus too (the SDK's NUG_CONTEXT
+  event and nug_context_item/nug_context_show)
 - each app's own menu bar while it's in front
 - opening an app that's already running brings its window (or minimized dock
   icon) to the front instead of starting another copy; an SDK app can opt into
