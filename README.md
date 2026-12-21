@@ -185,7 +185,9 @@ See [desktop/README.md](desktop/README.md) for how the desktop works.
 The desktop has an SDK. [sdk/README.md](sdk/README.md) is the guide: setting
 up, a first app, how the desktop and the 68000 shape what you write, and
 full-screen games. `sdk/build.sh` builds an app, and `sdk/mkdisk.py` puts
-it on a floppy image.
+it on a floppy image. For an app's icon, drop a 32x32 (or larger) PNG or
+BMP at `icons/<appname>-tile.png` / `.bmp` and run `python3 desktop/mkwmicons.py`
+before rebuilding the desktop (see the SDK guide's "App icons").
 
 ## Building
 

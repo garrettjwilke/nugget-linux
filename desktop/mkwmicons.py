@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
-The programs' icons (32x32, 1 bit): the minimized windows' tiles (the window
-manager's nanox/wmtile.c) and the programs' icons in the file manager
-(nxfiles.c). Drawn here, or drawn by hand: ../icons/NAME-tile.png (32x32,
-black and white) takes the place of the one drawn here. Written, with a
-mask for each (what's inside its outline), to
-microwindows/src/nanox/wmicons.h.
+The programs' icons (32x32, 1 bit): the desktop's windows, minimized tiles,
+Dock, and the Apps lists. Drawn here, or drawn by hand: ../icons/NAME-tile.png
+(or .bmp; 32x32, darker than mid-gray is black; other sizes are fitted to
+32x32) takes the place of the one drawn here. Any *-tile.png/.bmp in ../icons
+not named here is added automatically as an icon for the program NAME (lower
+case), so a new app only needs its tile file. Written, with a mask for each
+(what's inside its outline), to microwindows/src/nanox/wmicons.h.
 
     ./mkwmicons.py            write the header
     ./mkwmicons.py --show     print them as text, to look at
 """
 import math
 import os
+import re
 import struct
 import sys
 import zlib
@@ -681,11 +683,12 @@ def generic():
     return ic
 
 
-def read_png(path):
-    """a 32x32 PNG as an Icon: anything darker than mid-gray is black"""
+def png_grid(path):
+    """PNG -> (w, h, black[y][x]): anything darker than mid-gray is black,
+    transparent pixels are white."""
     d = open(path, 'rb').read()
     assert d[:8] == b'\x89PNG\r\n\x1a\n', path
-    i, idat, plte = 8, b'', None
+    i, idat, plte, trns = 8, b'', None, b''
     while i < len(d):
         n, t = struct.unpack('>I4s', d[i:i + 8])
         c = d[i + 8:i + 8 + n]
@@ -693,16 +696,20 @@ def read_png(path):
             w, h, bd, ct, _, _, il = struct.unpack('>IIBBBBB', c)
         elif t == b'PLTE':
             plte = c
+        elif t == b'tRNS':
+            trns = c
         elif t == b'IDAT':
             idat += c
+        elif t == b'IEND':
+            break
         i += 12 + n
-    assert (w, h) == (N, N) and il == 0, "%s: 32x32, not interlaced" % path
+    assert il == 0, "%s: not interlaced" % path
     chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]
     bpp = max(1, chans * bd // 8)
     stride = (w * chans * bd + 7) // 8
     raw = zlib.decompress(idat)
     prev = bytearray(stride)
-    ic = Icon()
+    out = []
     for y in range(h):
         f = raw[y * (stride + 1)]
         r = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
@@ -720,6 +727,7 @@ def read_png(path):
                 pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                 r[x] = (r[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
         prev = r
+        row = []
         for x in range(w):
             def sample(k):	# channel k of pixel x, scaled to 0..255
                 if bd == 8:
@@ -729,16 +737,117 @@ def read_png(path):
                 bit = (x * chans + k) * bd
                 v = (r[bit // 8] >> (8 - bd - bit % 8)) & ((1 << bd) - 1)
                 return v * 255 // ((1 << bd) - 1)
+            alpha = 255
             if ct == 3:
-                k = sample(0) * ((1 << bd) - 1) // 255
-                lum = sum(plte[k * 3:k * 3 + 3]) // 3
+                idx = sample(0) * ((1 << bd) - 1) // 255
+                lum = sum(plte[idx * 3:idx * 3 + 3]) // 3
+                alpha = trns[idx] if idx < len(trns) else 255
             elif ct in (2, 6):
                 lum = (sample(0) + sample(1) + sample(2)) // 3
+                if ct == 6:
+                    alpha = sample(chans - 1)
             else:
                 lum = sample(0)
-            if ct in (4, 6) and sample(chans - 1) < 128:
-                lum = 255	# transparent: white
-            ic.set(x, y, 1 if lum < 128 else 0)
+                if ct == 4:
+                    alpha = sample(chans - 1)
+            row.append(alpha >= 128 and lum < 128)
+        out.append(row)
+    return w, h, out
+
+
+def bmp_grid(path):
+    """Windows BMP (uncompressed 1, 4, 8, 16, 24 or 32 bit) -> the same."""
+    d = open(path, 'rb').read()
+    assert d[:2] == b'BM' and len(d) >= 54, "%s: not a BMP" % path
+    off = struct.unpack_from('<I', d, 10)[0]
+    dib = struct.unpack_from('<I', d, 14)[0]
+    assert dib >= 40, "%s: unsupported BMP header" % path
+    w, h, _, bpp, comp = struct.unpack_from('<iiHHI', d, 18)
+    top_down = h < 0
+    h = abs(h)
+    assert w > 0 and h > 0, "%s: empty BMP" % path
+    assert comp == 0 or (comp == 3 and bpp == 32), "%s: compressed BMP not supported" % path
+    masks = struct.unpack_from('<IIII', d, 54) if comp == 3 else None
+    stride = ((w * bpp + 31) // 32) * 4
+    pal = []
+    if bpp <= 8:
+        colors = struct.unpack_from('<I', d, 46)[0]
+        p = 14 + dib
+        for i in range(colors or 1 << bpp):
+            b, g, r = d[p + i * 4:p + i * 4 + 3]
+            pal.append((r + g + b) // 3)
+
+    def unmask(v, m):
+        if not m:
+            return 0
+        shift = (m & -m).bit_length() - 1
+        return ((v & m) >> shift) * 255 // (m >> shift)
+
+    out = []
+    for y in range(h):
+        rowb = d[off + (y if top_down else h - 1 - y) * stride:]
+        row = []
+        for x in range(w):
+            alpha, lum = 255, 0
+            if bpp == 1:
+                lum = pal[(rowb[x >> 3] >> (7 - (x & 7))) & 1]
+            elif bpp == 4:
+                v = rowb[x >> 1]
+                lum = pal[v >> 4 if x % 2 == 0 else v & 15]
+            elif bpp == 8:
+                lum = pal[rowb[x]]
+            elif bpp == 16:
+                v = struct.unpack_from('<H', rowb, x * 2)[0]
+                if masks:
+                    lum = sum(unmask(v, masks[k]) for k in range(3)) // 3
+                else:
+                    lum = (((v >> 10) & 31) * 255 // 31 + ((v >> 5) & 31) * 255 // 31 +
+                           (v & 31) * 255 // 31) // 3
+            elif bpp == 24:
+                b, g, r = rowb[x * 3:x * 3 + 3]
+                lum = (r + g + b) // 3
+            elif bpp == 32:
+                v = struct.unpack_from('<I', rowb, x * 4)[0]
+                if masks:
+                    lum = sum(unmask(v, masks[k]) for k in range(3)) // 3
+                    if masks[3]:
+                        alpha = unmask(v, masks[3])
+                else:
+                    b, g, r = rowb[x * 4:x * 4 + 3]
+                    lum = (r + g + b) // 3
+            else:
+                raise AssertionError("%s: %d-bit BMP not supported" % (path, bpp))
+            row.append(alpha >= 128 and lum < 128)
+        out.append(row)
+    return w, h, out
+
+
+def read_image(path):
+    """a PNG or BMP as a 32x32 Icon (darker than mid-gray is black;
+    other sizes are fitted to 32x32)"""
+    d = open(path, 'rb').read(8)
+    if d[:8] == b'\x89PNG\r\n\x1a\n':
+        w, h, black = png_grid(path)
+    elif d[:2] == b'BM':
+        w, h, black = bmp_grid(path)
+    else:
+        raise AssertionError("%s: not a PNG or BMP" % path)
+    ic = Icon()
+    if (w, h) == (N, N):
+        for y in range(N):
+            for x in range(N):
+                if black[y][x]:
+                    ic.set(x, y)
+        return ic
+    scale = min(N / w, N / h)
+    tw, th = max(1, min(N, round(w * scale))), max(1, min(N, round(h * scale)))
+    ox, oy = (N - tw) // 2, (N - th) // 2
+    for y in range(th):
+        sy = min(h - 1, int((y + 0.5) * h / th))
+        for x in range(tw):
+            sx = min(w - 1, int((x + 0.5) * w / tw))
+            if black[sy][sx]:
+                ic.set(ox + x, oy + y)
     return ic
 
 
@@ -811,11 +920,55 @@ def table(name, made):
     return out + ["};", ""]
 
 
+TILE_RE = re.compile(r'^(.+)-tile\.(png|bmp)$', re.I)
+
+
+def tile_path(base):
+    base = base.lower()
+    for ext in ('.png', '.bmp'):
+        p = os.path.join(HERE, "..", "icons", base + "-tile" + ext)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def extra_tiles(taken):
+    """icons/NAME-tile.png or .bmp for any other program: an icon of its
+    own, and the program NAME -> it (so future apps need only drop a file)"""
+    found = {}
+    d = os.path.join(HERE, "..", "icons")
+    for fn in sorted(os.listdir(d)):
+        m = TILE_RE.match(fn)
+        if not m:
+            continue
+        base = m.group(1).lower()
+        if base.upper() in taken:
+            continue
+        is_png = fn.lower().endswith('.png')
+        if base not in found or is_png:		# (.png wins over .bmp)
+            found[base] = (os.path.join(d, fn), is_png)
+    extra, used = [], set(taken)
+    for base in sorted(found):
+        s = re.sub(r'[^A-Za-z0-9]', '_', base).upper()
+        if not s or s[0].isdigit():
+            s = 'APP_' + s
+        ident, k = s, 2
+        while ident in used or ident == 'COUNT':
+            ident = '%s_%d' % (s, k)
+            k += 1
+        used.add(ident)
+        extra.append((ident, base, found[base][0]))
+    return extra
+
+
 def main():
+    extra = extra_tiles({n for n, _ in ICONS} | {n for n, _ in NAMES})
     made = []
     for name, fn in ICONS:
-        png = os.path.join(HERE, "..", "icons", name.lower() + "-tile.png")
-        made.append((name, read_png(png) if os.path.exists(png) else fn()))
+        p = tile_path(name)
+        made.append((name, read_image(p) if p else fn()))
+    for ident, _, path in extra:
+        made.append((ident, read_image(path)))
     if "--show" in sys.argv:
         for name, ic in made:
             print(name)
@@ -823,9 +976,10 @@ def main():
                 print("".join("#" if v else "." for v in row))
             print()
         return
+    names = list(NAMES) + [(base, ident) for ident, base, _ in extra]
     out = [
         "/* the programs' icons, 32x32, and their masks: made by desktop/mkwmicons.py",
-        " * (from icons/NAME-tile.png, where there's one) */",
+        " * (from icons/NAME-tile.png or .bmp, where there's one) */",
         "enum {",
     ]
     out += ["\tWMI_%s," % name for name, _ in made]
@@ -834,7 +988,7 @@ def main():
     out += table("wm_masks", [(n, mask_of(ic)) for n, ic in made])
     out += ["/* the programs, by name (lower case): their icons */",
             "static const struct { const char *name; unsigned char icon; } wm_icon_names[] = {"]
-    out += ['\t{ "%s", WMI_%s },' % nm for nm in NAMES]
+    out += ['\t{ "%s", WMI_%s },' % nm for nm in names]
     out += ["};"]
     with open(os.path.join(HERE, "microwindows/src/nanox/wmicons.h"), "w") as f:
         f.write("\n".join(out) + "\n")
@@ -843,7 +997,7 @@ def main():
     if os.path.exists(logo):
         global N
         N = 64
-        ic = read_png(logo)
+        ic = read_image(logo)
         N = 32
         w = []
         for row in ic.p:

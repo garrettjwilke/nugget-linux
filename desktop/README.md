@@ -84,9 +84,10 @@ back to the shell.
     a window's title bar and it's hidden, a 52x52 tile at the bottom left
     in its place (the program's icon, its name); double-click the tile and
     it's back. The program runs on meanwhile. The icons are drawn by
-    `mkwmicons.py`, or by hand in `../icons/NAME-tile.png` (32x32, black
-    and white), which take the place of its own; it writes
-    `nanox/wmicons.h` (`--show` prints them). The file manager shows the
+    `mkwmicons.py`, or by hand in `../icons/NAME-tile.png` or `.bmp` (32x32,
+    black and white; other sizes are fitted), which take the place of its
+    own; any other `*-tile.png`/`.bmp` there becomes an icon for app `NAME`;
+    it writes `nanox/wmicons.h` (`--show` prints them). The file manager shows the
     same icons for the programs in Apps. One click on a tile brings the
     window back (it's inverted while held). A tile's label is the program's
     name, or the window's title when that isn't the program's (a document,

@@ -99,6 +99,28 @@ folder you run it from. `-s` sets the stack (4096 bytes by default; give
 recursive code, or big local arrays, 8192). `mkdisk.py --games` puts the
 apps in a Games folder instead of Applications.
 
+### App icons
+
+Icons are not stored inside app binaries. They are 32x32 1-bit
+black-and-white pictures compiled into `nugdesk` (`desktop/mkwmicons.py`
+writes `desktop/microwindows/src/nanox/wmicons.h`), matched to an app by its
+filename (case, spaces and hyphens don't matter). To give an app an icon:
+
+1. Save a PNG or BMP as `nugget-linux/icons/<name>-tile.png` (or `.bmp`).
+   32x32 is ideal; larger images are fitted to 32x32, and anything darker
+   than mid-gray becomes black while white or transparent becomes white.
+2. From `nugget-linux/`, run `python3 desktop/mkwmicons.py`.
+3. Rebuild the desktop and disk image (`RADIUS=1 ./make-floppy.sh hd` for
+   the Radius hard disk; `./make-floppy.sh hd` for the standard one), then
+   rebuild/reinstall any custom apps whose binaries live on that disk.
+
+Every `<name>-tile.png`/`.bmp` is picked up automatically and mapped to the
+app named `<name>`. Placeholders for the current custom apps are
+`icons/nugbook-tile.png`, `icons/nugsurf-tile.png` and
+`icons/nugwiki-tile.png`: edit those in any image editor, then repeat steps
+2 and 3. Rebuilding just an app (`make` in its folder) does not rebuild
+`nugdesk`, so its icon won't change until the desktop is rebuilt.
+
 ## 3. How a desktop app works
 
 An app is a separate process. The desktop starts it with two pipes, and
