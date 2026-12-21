@@ -66,8 +66,9 @@ the screen. It has:
 
 - a Finder-like file manager that reads and writes Mac (HFS) floppies, with
   a View menu, a Trash that keeps what's put in it until it's emptied, and
-  a RAM disk
-- each app's own menu bar while it's in front, and an Apps menu
+  a RAM disk; it's also the **File Browser** app (folder icon) in NugLaunch
+  and the dock
+- each app's own menu bar while it's in front
 - opening an app that's already running brings its window (or minimized dock
   icon) to the front instead of starting another copy; an SDK app can opt into
   multiple instances with `NUG_MULTI`
@@ -132,7 +133,7 @@ made with its tileset), Landmine, Legend of Moof (an action
 dungeon: rescue Moof, the famous dog wizard, from Dark Lord Klank and the
 Minions of Eep, ten floors down; the Plus's), LisaQuest (a roguelike),
 Solitaire, Super Action Guy (a platformer) and Time Guy 3D. With that disk in a drive they're in
-the Apps menu (the games in a Games submenu); each runs from a copy on the
+NugLaunch or the dock; each runs from a copy on the
 RAM disk.
 
 Settings saved from the desktop go in a `NugPrefs` folder on a Mac floppy

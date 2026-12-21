@@ -2070,6 +2070,8 @@ static int app_icon(const char *name)
 {
 	unsigned i;
 
+	if (name_is(name, "File Browser"))
+		return I_COUNT + WMI_FOLDER;
 	for (i = 0; i < sizeof(wm_icon_names) / sizeof(wm_icon_names[0]); i++)
 		if (name_is(name, wm_icon_names[i].name))
 			return I_COUNT + wm_icon_names[i].icon;
@@ -3109,9 +3111,9 @@ static int drag_hl(void);
 
 #define MITEM_H		16
 #ifdef FINDER
-#define NMENUS		5
+#define NMENUS		3		/* triangle, Edit, View */
 #else
-#define NMENUS		4
+#define NMENUS		2		/* triangle, Edit */
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_APPMGR, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
@@ -3187,15 +3189,15 @@ struct mitem {
 #define BK_TERM		0x20
 #define BK_WIN		0x10		/* a built-in app's own menu (its win_ops' mnames) */
 static int menu_pre_next;		/* (menus drawn ahead: menu_prerender) */
-static const char *const desk_titles[NMENUS] = { NULL, "Apps", "Disk", "Edit", "View" };
-static const char *mtitles[NBAR] = { NULL, "Apps", "Disk", "Edit", "View" };
-static u8 bar_k[NBAR] = { 0, 1, 2, 3, 4 };
+static const char *const desk_titles[NMENUS] = { NULL, "Edit", "View" };
+static const char *mtitles[NBAR] = { NULL, "Edit", "View" };
+static u8 bar_k[NBAR] = { 0, 1, 2 };
 static int nbar = NMENUS;
 #define NTITLES		nbar
 #elif defined(FINDER)
-static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit", "View" };	/* 0: the triangle */
+static const char *const mtitles[NMENUS] = { NULL, "Edit", "View" };	/* 0: the triangle */
 #else
-static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit" };	/* 0: the triangle */
+static const char *const mtitles[NMENUS] = { NULL, "Edit" };	/* 0: the triangle */
 #endif
 #ifndef NTITLES
 #define NTITLES		NMENUS
@@ -3213,6 +3215,7 @@ static int under_bx, under_bw;	/* its bytes: from, how many */
 static void new_terminal(void);
 static void nugmon(void);
 static void about(void);
+static void files_app(void);
 static const struct win_ops term_ops;
 static const struct win_ops aw_ops;
 #if defined(MACPLUS) && !defined(NO_FLOPPIES)
@@ -3231,6 +3234,7 @@ static const struct app {
 	void (*run)(void);
 	int multi;			/* (future: more than one allowed) */
 } apps[] = {
+	{ "File Browser", files_app },
 #ifdef EDITOR
 #endif
 #ifdef FLOPPIES
@@ -3459,16 +3463,11 @@ static void focus_running(int n)
 
 static void build_menu_desk(int which)
 {
-	int i;
-
 	if (which == 0) {
 		int maxrun;
 
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
-#ifdef NO_HFS
-		add_mitem("App Manager...", A_APPMGR, 0, dicons[APPS_VOL].state == VS_UNIX);
-#endif
 		add_mitem("", A_NONE, 0, 0);
 		maxrun = 20 - menu_n - 5;	/* (space kept for the items below) */
 		if (maxrun > MAXWIN)
@@ -3479,131 +3478,13 @@ static void build_menu_desk(int which)
 		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
-	} else if (which == 1) {
-#ifdef APPDISK
-		/* the apps, by name: those of a kind in a menu of their own
-		 * (APPDISK: app_list, app_cats), the rest here */
-		struct appent l[NAPPS + 8 + NPF_OR_0], t;
-		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0]))), j, m = 0, has[NCAT];
-
-		memset(has, 0, sizeof(has));
-		for (i = 0; i < n; i++)
-			if (l[i].cat < 0)
-				l[m++] = l[i];
-			else
-				has[l[i].cat] = 1;
-		for (i = 0; i < NCAT; i++)
-			if (has[i]) {
-				l[m].name = cat_names[i], l[m].action = A_SUB, l[m].arg = i, l[m].cat = -1;
-				m++;
-			}
-#elif defined(NO_HFS)
-		/* Apps menu driven by /apps/.apps.idx when /apps is mounted
-		 * (including NUGBUILTIN: stubs for NugEdit, NugMon, NugTerm);
-		 * fall back to built-in apps[] if /apps isn't mounted. */
-		struct appent l[NAPPS + NSDK + NSDK_DIRS], t;
-		int j, m = 0, has[NSDK_DIRS];
-
-		memset(has, 0, sizeof(has));
-		sdk_scan();
-		if (dicons[APPS_VOL].state != VS_UNIX || nsdk == 0) {
-			for (i = 0; i < NAPPS && m < (int)(sizeof(l) / sizeof(l[0])); i++) {
-				l[m].name = apps[i].name, l[m].action = A_APP, l[m].arg = i, l[m].cat = -1;
-				m++;
-			}
-		}
-		for (i = 0; i < nsdk && m < (int)(sizeof(l) / sizeof(l[0])); i++) {
-			if (sdk_hidden[i])
-				continue;
-			if (sdk_cat[i] < 0) {
-				l[m].name = sdk_names[i], l[m].action = A_SDK, l[m].arg = i, l[m].cat = -1;
-				m++;
-			} else if (sdk_cat[i] < NSDK_DIRS)
-				has[(int)sdk_cat[i]] = 1;
-		}
-		for (i = 0; i < nsdk_dirs && m < (int)(sizeof(l) / sizeof(l[0])); i++)
-			if (has[i]) {
-				l[m].name = sdk_dirs[i], l[m].action = A_SUB, l[m].arg = i, l[m].cat = -1;
-				m++;
-			}
-#else
-		struct appent l[NAPPS + 8 + NPF_OR_0], t;
-		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0]))), j, m = 0, has[NCAT];
-
-		memset(has, 0, sizeof(has));
-		for (i = 0; i < n; i++)
-			if (l[i].cat < 0)
-				l[m++] = l[i];
-			else
-				has[l[i].cat] = 1;
-		for (i = 0; i < NCAT; i++)
-			if (has[i]) {
-				l[m].name = cat_names[i], l[m].action = A_SUB, l[m].arg = i, l[m].cat = -1;
-				m++;
-			}
-#endif
-		for (i = 1; i < m; i++)
-			for (j = i; j > 0 && strcasecmp(l[j - 1].name, l[j].name) > 0; j--)
-				t = l[j], l[j] = l[j - 1], l[j - 1] = t;
-		for (i = 0; i < m; i++)
-			add_mitem(l[i].name, l[i].action, l[i].arg, 1);
-	} else if (which == 2) {
-		static const char *const dev[2] = { "/dev/fd0", "/dev/fd1" };
-		static const char *const where[2] = { "Internal", "External" };
-		char l[48];
-		int d, sep = 0;
-
-#ifdef PROFILE
-		if (shown(2)) {		/* the ProFile: erased, not ejected */
-			l[0] = 0;
-			cat(l, sizeof(l), dicons[2].state == VS_HFS ? "Erase \"" : "Initialize \"",
-			    dicons[2].state == VS_HFS ? dicons[2].name : "ProFile", "\"...", (char *)0);
-			add_mitem(l, A_INIT, 2, mac_ready());
-		}
-		(void)dev;
-		(void)where;
-		(void)d;
-		(void)sep;
-#else
-#ifdef NO_FLOPPIES
-		(void)dev;
-		(void)where;
-		(void)d;
-		(void)sep;
-		(void)l;
-#else
-		/* a drive's items together, a separator between the drives */
-		for (d = 0; d < 2; d++) {
-			struct dicon *v = &dicons[2 + d];
-			int in = shown(2 + d), mac = 0;
-
-			mac = mac_ready();
-			if (access(dev[d], F_OK) || (d && drive_hd))
-				continue;	/* (a hard disk, in drive 1's place: neither) */
-			if (sep++)
-				add_mitem("", A_NONE, 0, 0);
-			l[0] = 0;
-			if (v->state == VS_HFS)
-				cat(l, sizeof(l), "Eject \"", v->name, "\"", (char *)0);
-			else
-				cat(l, sizeof(l), "Eject ", where[d], " Disk", (char *)0);
-			add_mitem(l, A_EJECT, 2 + d, mac && in);
-			l[0] = 0;
-			if (v->state == VS_HFS)
-				cat(l, sizeof(l), "Erase \"", v->name, "\"...", (char *)0);
-			else
-				cat(l, sizeof(l), "Initialize ", where[d], " Disk...", (char *)0);
-			add_mitem(l, A_INIT, 2 + d, mac && in);
-		}
-#endif
-#endif
-		if (!menu_n)
-			add_mitem("No Disk Drives", A_NONE, 0, 0);
+	}
 #ifdef FINDER
-	} else if (which == 4) {	/* View: the folder in front's */
+	else if (which == 2) {		/* View: the folder in front's */
 		view_menu();
+	}
 #endif
-	} else {
+	else {				/* Edit */
 		int sel = 0, ed = front_editor(&sel);
 
 		add_mitem("Copy", A_COPY, 0, ed && sel);
@@ -7318,7 +7199,7 @@ static void folder_resized(struct win *w)
 }
 
 static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close, folder_click,
-					   NULL, folder_resized };
+					   NULL, folder_resized, .app = "File Browser" };
 
 #ifdef FINDER
 /* the desktop has the focus: clicked since a window was (or none is open) */
@@ -7490,6 +7371,14 @@ static void folder_open(int vol, const char *path, const char *name)
 				return;
 			}
 	folder_show(w);
+}
+
+static void files_app(void)
+{
+	if (dicons[HOME_VOL].state == VS_UNIX)
+		folder_open(HOME_VOL, dicons[HOME_VOL].path, dicons[HOME_VOL].name);
+	else
+		folder_open(0, dicons[0].path, dicons[0].name);
 }
 
 /* a folder window, by its serial number (it may have gone meanwhile) */
@@ -16578,17 +16467,14 @@ static void ngl_index_build(struct ngl_launch *d)
 	ngl_uses_load(d);
 #ifdef NO_HFS
 	sdk_scan();
-	if (dicons[APPS_VOL].state == VS_UNIX && nsdk > 0) {
-		for (i = 0; i < nsdk; i++)
-			if (!sdk_hidden[i])
-				ngl_add(d, sdk_names[i], NGL_SDK, i);
-	} else {
-		for (i = 0; i < NAPPS; i++) {
-			if (!strcmp(apps[i].name, "FloppySaver") && access("/bin/floppysaver", X_OK))
-				continue;
-			ngl_add(d, apps[i].name, NGL_APP, i);
-		}
+	for (i = 0; i < NAPPS; i++) {
+		if (!strcmp(apps[i].name, "FloppySaver") && access("/bin/floppysaver", X_OK))
+			continue;
+		ngl_add(d, apps[i].name, NGL_APP, i);
 	}
+	for (i = 0; i < nsdk; i++)
+		if (!sdk_hidden[i])
+			ngl_add(d, sdk_names[i], NGL_SDK, i);
 #elif defined(APPDISK)
 	{
 		struct appent l[NAPPS + 8 + NPF_OR_0];
