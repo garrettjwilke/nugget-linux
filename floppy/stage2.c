@@ -74,6 +74,9 @@ struct s2_header {
 	u32 build_id;		/* mkfloppy.py */
 	u32 flags;		/* mkfloppy.py: S2_RAW */
 	u32 root_off;		/* mkfloppy.py: the root on the disk, not loaded (0: none) */
+	u32 k020_off;		/* mkfloppy.py: unified HD 68020 kernel payload offset (0: none) */
+	u32 k020_len;		/* mkfloppy.py: unified HD 68020 kernel length */
+	u32 root020_off;	/* mkfloppy.py: unified HD 68020 rootfs payload offset (0: share root_off) */
 };
 
 struct d2_header {
@@ -87,6 +90,9 @@ _Static_assert(__builtin_offsetof(struct s2_header, part2_off) == S2_PART2_OFF, 
 _Static_assert(__builtin_offsetof(struct s2_header, build_id) == S2_BUILD_ID, "layout");
 _Static_assert(__builtin_offsetof(struct s2_header, flags) == S2_FLAGS, "layout");
 _Static_assert(__builtin_offsetof(struct s2_header, root_off) == S2_ROOT_OFF, "layout");
+_Static_assert(__builtin_offsetof(struct s2_header, k020_off) == S2_K020_OFF, "layout");
+_Static_assert(__builtin_offsetof(struct s2_header, k020_len) == S2_K020_LEN, "layout");
+_Static_assert(__builtin_offsetof(struct s2_header, root020_off) == S2_ROOT020_OFF, "layout");
 _Static_assert(sizeof(struct s2_header) == S2_ENTRY, "layout");
 
 __attribute__((section(".header"), used))
@@ -287,6 +293,35 @@ static void text_at(int y, const char *s)
 }
 
 static u8 doom_start;		/* (the second system's, DOOM, loaded: so said) */
+static u8 is_68020;		/* runtime CPU probe: 1 if MC68020+ (e.g. Radius 16) */
+
+static u8 probe_68020(void)
+{
+	volatile u32 *vec4 = (volatile u32 *)0x10;	/* Vector 4: Illegal Instruction */
+	u32 old_vec4;
+	u16 old_sr;
+	u32 found = 0;
+
+	__asm__ __volatile__("move.w %%sr, %0\n\tmove.w #0x2700, %%sr"
+			     : "=d"(old_sr) : : "memory");
+	old_vec4 = *vec4;
+	__asm__ __volatile__(
+		"	move.l	%%sp, %%a1\n"
+		"	lea	1f(%%pc), %%a0\n"
+		"	move.l	%%a0, (%1)\n"
+		"	.short	0x4e7a, 0x0002\n"	/* movec %cacr, %d0 (68020+ only) */
+		"	moveq	#1, %0\n"
+		"	bra.s	2f\n"
+		"1:	move.l	%%a1, %%sp\n"
+		"	moveq	#0, %0\n"
+		"2:\n"
+		: "=&d"(found)
+		: "a"(vec4)
+		: "d0", "a0", "a1", "memory", "cc");
+	*vec4 = old_vec4;
+	__asm__ __volatile__("move.w %0, %%sr" : : "d"(old_sr) : "memory");
+	return (u8)found;
+}
 
 static void message(const char *s)
 {
@@ -495,6 +530,15 @@ void stage2_main(void)
 			total = len1 = s2_header.part2_len;
 			message("LOADING DOOM");
 			doom_start = 1;
+		} else {
+			is_68020 = probe_68020();
+			if (is_68020 && s2_header.k020_off && s2_header.k020_len) {
+				off = s2_header.payload_off + s2_header.k020_off;
+				total = len1 = s2_header.k020_len;
+				if (s2_header.root020_off)
+					s2_header.root_off = s2_header.root020_off;
+				message("LOADING 68020");
+			}
 		}
 		if (len1 > high)
 			low = (len1 - high + 511) & ~511UL;
@@ -600,9 +644,10 @@ static void gunzip_all(const u8 *in, u32 len, u8 *out, u32 out_total)
 static const u8 *unpack_in;
 static u32 unpack_len;
 
-#ifdef RADIUS16
 static inline void radius_flush_icache(void)
 {
+	if (!is_68020)
+		return;
 	/* movec %cacr, %d0; ori.l #8, %d0; movec %d0, %cacr (68020 opcodes) */
 	__asm__ __volatile__(
 		".short 0x4e7a, 0x0002\n\t"
@@ -610,9 +655,6 @@ static inline void radius_flush_icache(void)
 		".short 0x4e7b, 0x0002\n\t"
 		: : : "d0", "memory", "cc");
 }
-#else
-static inline void radius_flush_icache(void) {}
-#endif
 
 /* On our own stack (see take_over): unpack the image and start Linux. */
 static void __attribute__((__noreturn__, __noinline__, __used__)) unpack_and_start(void)

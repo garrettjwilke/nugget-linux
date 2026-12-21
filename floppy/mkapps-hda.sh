@@ -64,11 +64,21 @@ if [ -d "$APPS_DIR/Games" ]; then
 	cp -f "$APPS_DIR/Games"/* "$MNT/Games"/ 2>/dev/null || true
 fi
 
-# Also include sibling user apps if already built in workspace
+# Also include sibling user apps if already built in workspace (arch-matched)
 WS="$(cd "$SCRIPT_DIR/../.." && pwd)"
-[ -f "$WS/nugwiki/NugWiki" ] && cp -f "$WS/nugwiki/NugWiki" "$MNT/NugWiki"
-[ -f "$WS/nugbook/NugBook" ] && cp -f "$WS/nugbook/NugBook" "$MNT/NugBook"
-[ -f "$WS/nugsurf/nugsurf" ] && cp -f "$WS/nugsurf/nugsurf" "$MNT/NugSurf"
+APP_ARCH="${APP_ARCH:-68020}"
+if [ "$APP_ARCH" = "68000" ]; then
+	[ -f "$WS/nugwiki/NugWiki-68000" ] && cp -f "$WS/nugwiki/NugWiki-68000" "$MNT/NugWiki"
+	[ -f "$WS/nugbook/NugBook-68000" ] && cp -f "$WS/nugbook/NugBook-68000" "$MNT/NugBook"
+	[ -f "$WS/nugsurf/nugsurf-68000" ] && cp -f "$WS/nugsurf/nugsurf-68000" "$MNT/NugSurf"
+else
+	if [ -f "$WS/nugwiki/NugWiki-68020" ]; then cp -f "$WS/nugwiki/NugWiki-68020" "$MNT/NugWiki"
+	elif [ -f "$WS/nugwiki/NugWiki" ]; then cp -f "$WS/nugwiki/NugWiki" "$MNT/NugWiki"; fi
+	if [ -f "$WS/nugbook/NugBook-68020" ]; then cp -f "$WS/nugbook/NugBook-68020" "$MNT/NugBook"
+	elif [ -f "$WS/nugbook/NugBook" ]; then cp -f "$WS/nugbook/NugBook" "$MNT/NugBook"; fi
+	if [ -f "$WS/nugsurf/nugsurf-68020" ]; then cp -f "$WS/nugsurf/nugsurf-68020" "$MNT/NugSurf"
+	elif [ -f "$WS/nugsurf/nugsurf" ]; then cp -f "$WS/nugsurf/nugsurf" "$MNT/NugSurf"; fi
+fi
 
 # Built-in nugdesk applets as lightweight stubs so they appear in /apps,
 # can be moved into folders, renamed, or hidden in App Manager

@@ -46,7 +46,10 @@
 					 * system's, read from the disk by the kernel
 					 * (floppy.c's hd0root); stage 2 loads only what's
 					 * before it, the kernel */
-#define S2_ENTRY	48
+#define S2_K020_OFF	48		/* ...unified HD: unpacked 68020/Radius kernel payload offset (0: none) */
+#define S2_K020_LEN	52		/* ...unified HD: unpacked 68020/Radius kernel length */
+#define S2_ROOT020_OFF	56		/* ...unified HD: 68020 ROMfs payload offset (0: share S2_ROOT_OFF) */
+#define S2_ENTRY	60
 
 /* Disk 2: a 512-byte header, then the rest of the compressed image. */
 #define D2_MAGIC	"MacPlusLinuxDsk2"

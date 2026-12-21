@@ -22,10 +22,39 @@ case "$*" in
   "plus set"|"mame set"|"plus net"|set|net) WHAT=set ;;
   "plus set hd"|hd) WHAT=hd ;;
   "set hd") WHAT=sethd ;;	# (both from one build: all)
+  unified) WHAT=unified ;;	# (single auto-detecting HD00 + dual HD20 apps images)
   all) WHAT=all ;;
-  *) echo "usage: $0 shell|set|hd|all"; exit 1 ;;
+  *) echo "usage: $0 shell|set|hd|unified|all"; exit 1 ;;
 esac
 if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell disk that failed stops it: make-dist.sh copied a broken one)
+if [ $WHAT = unified ]; then
+  echo "=== Building unified HD00 (68000 + 68020/Radius 16) + dual HD20 apps images ==="
+  mkdir -p floppy/build/unified
+  DEBUG=${DEBUG:-} RADIUS= "$0" hd
+  cp -f floppy/build/stream-hd.bin floppy/build/unified/hd-68k.bin
+  cp -f floppy/build/romfs.bin floppy/build/unified/romfs-68k.bin
+  rm -rf floppy/build/apps-68000 && cp -a floppy/build/apps floppy/build/apps-68000
+  DEBUG=${DEBUG:-} RADIUS=1 "$0" hd
+  cp -f floppy/build/stream-hd.bin floppy/build/unified/hd-020.bin
+  cp -f floppy/build/romfs.bin floppy/build/unified/romfs-020.bin
+  rm -rf floppy/build/apps-68020 && cp -a floppy/build/apps floppy/build/apps-68020
+  # Build sibling apps for both 68000 and 68020 if present in parent workspace
+  for d in ../nugbook ../nugsurf ../nugwiki; do
+    [ -f "$d/Makefile" ] && make -C "$d" both || true
+  done
+  PY=${PY:-$PWD/.venv/bin/python}
+  cd floppy
+  $PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin \
+    --stream hd,DESKTOP,build/unified/hd-68k.bin --root build/unified/romfs-68k.bin \
+    --kernel020 build/unified/hd-020.bin --root020 build/unified/romfs-020.bin \
+    --size $((7 * 1024 * 1024)) --volname "Nugget HD" \
+    --out nugget-68k-unified-hd.dsk
+  python3 -I mkhda.py nugget-68k-unified-hd.dsk build/scsidrvr.bin HD00_nugget_linux.hda
+  APP_ARCH=68000 ./mkapps-hda.sh build/apps-68000 ../../HD20_apps_68000.hda
+  APP_ARCH=68020 ./mkapps-hda.sh build/apps-68020 ../../HD20_apps_68020.hda
+  ls -lh HD00_nugget_linux.hda ../../HD20_apps_68000.hda ../../HD20_apps_68020.hda
+  exit 0
+fi
 NET=; [ $WHAT = shell ] || NET=1
 # HDROOT: on hard disk images, leave the root ROMfs on the disk (hd0root)
 # instead of keeping it in RAM. Enabled by default for hd/sethd; set
@@ -71,7 +100,7 @@ fi
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET -e HDROOT=$HDROOT -e RADIUS=${RADIUS:-} -e RADIUS_VERBOSE=${RADIUS_VERBOSE:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e WHAT=$WHAT -e NET=$NET -e HDROOT=$HDROOT -e RADIUS=${RADIUS:-} -e RADIUS_VERBOSE=${RADIUS_VERBOSE:-} -e DEBUG=${DEBUG:-} -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
   set -e
   python3 -I /out/mklogo.py /out/asciilogo.txt > /src/linux/arch/m68k/68000/macplus/nugget_logo.h
   [ -d /home/build/work/sysroot-bb${RADIUS:+-radius} ] || /scripts/build-uclibc.sh | tail -1

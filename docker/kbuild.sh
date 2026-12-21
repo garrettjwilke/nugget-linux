@@ -52,20 +52,30 @@ if [ -n "$LISA" ]; then
     make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
   fi
 fi
-# Radius: no printk by default (~90-110 KB of kernel RAM saved); set
-# RADIUS_VERBOSE=1 to re-enable printk + boot messages + dmesg for debugging.
-if [ -n "$RADIUS" ] && [ -z "$LISA" ] && [ -z "$DOOM" ]; then
-  want=$([ -n "$RADIUS_VERBOSE" ] && echo y || echo n)
-  have=$(grep -q "^CONFIG_PRINTK=y" $O/.config && echo y || echo n)
-  if [ $have != $want ]; then
-    scripts/config --file $O/.config $([ $want = y ] && echo --enable || echo --disable) PRINTK
-    if [ $want = y ]; then
+# Unified lean default + DEBUG=1 opt-in for all HD / Radius builds:
+# By default, HDROOT and Radius builds strip PRINTK + SCC serial to save ~130 KB RAM.
+# Set DEBUG=1 (or legacy RADIUS_VERBOSE=1) to re-enable printk, bootlog, and SCC serial console.
+if [ -n "$HDROOT$RADIUS" ] && [ -z "$LISA" ] && [ -z "$DOOM" ]; then
+  want=$([ -n "$DEBUG$RADIUS_VERBOSE" ] && echo y || echo n)
+  have_p=$(grep -q "^CONFIG_PRINTK=y" $O/.config && echo y || echo n)
+  have_s=$(grep -q "^CONFIG_SERIAL_MACPLUS_SCC=y" $O/.config && echo y || echo n)
+  if [ "$want" = y ]; then
+    want_cmd="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
+  else
+    want_cmd="console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
+  fi
+  if [ "$have_p" != "$want" ] || [ "$have_s" != "$want" ] || ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want_cmd\"" $O/.config; then
+    flag=$([ "$want" = y ] && echo --enable || echo --disable)
+    scripts/config --file $O/.config $flag PRINTK $flag MACPLUS_BOOTLOG \
+      $flag SERIAL_CORE $flag SERIAL_CORE_CONSOLE \
+      $flag SERIAL_MACPLUS_SCC $flag SERIAL_MACPLUS_SCC_CONSOLE
+    if [ "$want" = y ]; then
       scripts/config --file $O/.config --set-val LOG_BUF_SHIFT 12
-      scripts/config --file $O/.config --enable MACPLUS_BOOTLOG
     fi
+    scripts/config --file $O/.config --set-str BOOTPARAM_STRING "$want_cmd"
     make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
   fi
-# The Plus shows the kernel's messages at boot; MACPLUS_QUIET=1: the Lisa's
+# The Plus floppy shows the kernel's messages at boot; MACPLUS_QUIET=1: the Lisa's
 # status lines instead (either way they're in dmesg); DOOM's has no printk
 elif [ -z "$LISA" ] && [ -z "$DOOM" ]; then
   want=$([ -n "$MACPLUS_QUIET" ] && echo n || echo y)

@@ -23126,9 +23126,13 @@ static void app_ended(struct appc *c, int st)
 	char m[120];
 
 	if (WIFSIGNALED(st) && WTERMSIG(st) != SIGTERM && !c->opened)
-		/* (killed before it had a window: its start, out of memory --
-		 * an exec past its point of no return that found no room) */
-		why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
+		/* (killed before it had a window: only SIGKILL is out of memory;
+		 * SIGILL/SIGSEGV/SIGBUS are real crashes, e.g. 68020 binary on 68000) */
+		why = WTERMSIG(st) == SIGKILL ? "couldn't start: there isn't enough memory.\nQuit another app, then try again." :
+		      WTERMSIG(st) == SIGILL  ? "couldn't start: bad instruction (wrong CPU/FPU build?)." :
+		      WTERMSIG(st) == SIGBUS  ? "couldn't start (bus error)." :
+		      WTERMSIG(st) == SIGSEGV ? "couldn't start (memory fault)." :
+		      "couldn't start (crashed).";
 	else if (WIFSIGNALED(st))
 		why = WTERMSIG(st) == SIGKILL ? "quit: there wasn't enough memory." :
 		      WTERMSIG(st) == SIGTERM ? NULL :

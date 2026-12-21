@@ -46,7 +46,7 @@ echo "busybox per-process RAM: $per bytes (data + bss + stack)"
 
 R=$W/rootfs$SFX
 rm -rf $R && mkdir -p $R/{bin,sbin,etc,proc,dev,root,tmp,mnt}
-if [ -n "$RADIUS" ]; then
+if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
   # Static /dev nodes in ROMfs (genromfs @name,c,major,minor) so devtmpfs
   # and its kdevtmpfs kernel thread can be disabled (~25-35 KB RAM saved).
   mkdir -p $R/dev/input
@@ -106,8 +106,9 @@ fi
 if [ -z "$RADIUS" ] && [ -z "$HDROOT" ]; then
   install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
 fi
-# askfirst: the modem port's shell only on Enter (skip on Radius: no serial port, saves ~24 KB RAM)
-if [ -z "$RADIUS" ]; then
+# askfirst: the modem port's shell only on Enter (included on floppies or DEBUG=1;
+# skipped on lean HD/Radius builds to save ~24 KB RAM)
+if [ -n "$DEBUG$RADIUS_VERBOSE" ] || { [ -z "$RADIUS" ] && [ -z "$HDROOT" ]; }; then
   ${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -o $R/bin/askfirst $U/askfirst.c

@@ -49,6 +49,7 @@ S2_PART2_OFF, S2_PART2_LEN, S2_BUILD_ID, S2_FLAGS = 28, 32, 36, 40   # layout.h
 S2_RAW = 1
 S2_ALT = 2                     # layout.h: a hard disk's second system (DOOM)
 S2_ROOT_OFF = 44               # layout.h: the root left on the disk (the hard disk's)
+S2_K020_OFF, S2_K020_LEN, S2_ROOT020_OFF = 48, 52, 56   # layout.h: unified HD 68020 kernel + rootfs
 ALT_MAGIC = b'MacPlusLinuxDOOM'
 ALT_HDR_SIZE = 512
 RAW_MAX = 0x3A0000 - 0x40000   # layout.h: HEAP_ADDR - COMP_FLOOR
@@ -221,6 +222,9 @@ def main():
     ap.add_argument('--volname', help="the volume's name (else Linux)")
     ap.add_argument('--root', help='--size: the root\'s ROMfs, unpacked, after the stream (a kernel '
                     'alone): left on the disk, the kernel reads it (S2_ROOT_OFF)')
+    ap.add_argument('--kernel020', help='--size: unified HD 68020/Radius kernel (stream or raw binary), '
+                    'auto-selected by stage2 when MC68020 is detected')
+    ap.add_argument('--root020', help='--size: unified HD 68020 ROMfs, unpacked, used with --kernel020')
     ap.add_argument('--packed', action='store_true',
                     help='--size: keep the image compressed (it must fit a 2 MB Mac\'s RAM to be read)')
     ap.add_argument('--alt', help='NAME,FILE: a hard disk\'s second system (a kernel + ROMfs image, '
@@ -313,6 +317,29 @@ def main():
         assert a.size and len(streams) == 1, '--root: --size, one stream'
         struct.pack_into('>I', stage2, S2_ROOT_OFF, STAGE2_SIZE + len(part1))
         part1 = part1 + open(a.root, 'rb').read()
+    if a.kernel020:
+        assert a.size and not a.packed and len(streams) == 1, '--kernel020: --size, unpacked, one stream'
+        k020_bytes = open(a.kernel020, 'rb').read()
+        if k020_bytes[:2] == b'\x1f\x8b':
+            k020_raw = unpack(k020_bytes)
+        else:
+            k020_raw = k020_bytes
+        assert len(k020_raw) <= RAW_MAX, 'kernel020 is %d bytes, more than %d' % (len(k020_raw), RAW_MAX)
+        pad = (-len(part1)) & 511
+        if pad:
+            part1 = part1 + bytes(pad)
+        k020_off = STAGE2_SIZE + len(part1)
+        part1 = part1 + k020_raw
+        root020_off = 0
+        if a.root020:
+            pad2 = (-len(part1)) & 511
+            if pad2:
+                part1 = part1 + bytes(pad2)
+            root020_off = STAGE2_SIZE + len(part1)
+            part1 = part1 + open(a.root020, 'rb').read()
+        struct.pack_into('>III', stage2, S2_K020_OFF, k020_off, len(k020_raw), root020_off)
+        print('unified 68020: kernel %d bytes at payload 0x%x, rootfs at payload 0x%x'
+              % (len(k020_raw), k020_off, root020_off))
     data1 = bytes(stage2) + part1
     disk, data_off = volume('Linux', data1)
     if ALT:
