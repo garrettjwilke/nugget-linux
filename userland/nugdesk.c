@@ -17025,7 +17025,6 @@ static void ngl_toggle(void)
 #define ST_OK_X		(ST_W - 14 - ST_BTN_W)
 #define ST_CANCEL_X	(ST_OK_X - 12 - ST_BTN_W)
 #define ST_MAX_HITS	32
-#define DOCK_CAT	24
 #define ST_CW		(ST_W - ST_CX - 12)
 
 #define ROW1		36
@@ -17080,7 +17079,7 @@ static const char *st_page_name(int i)
 }
 enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW, H_NLRESET };
 enum { SH_PAGE, SH_FIELD, SH_SPUP, SH_SPDN, SH_ACT, SH_MSPEED, SH_AUTOBOOT,
-       SH_DOCKAUTO, SH_DOCKPEEK, SH_DBL, SH_DOCKMOD, SH_PIN, SH_PINDN, SH_PINUP };
+       SH_DOCKAUTO, SH_DOCKPEEK, SH_DBL, SH_DOCKMOD };
 enum { NF_NONE = -1, NF_WAIT = 0, NF_PARAM = 1 };
 
 static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -17107,10 +17106,6 @@ struct settings {
 	int cfg_pick[NSAVER][SAVER_MAX_PAR];
 	int list_top, num_edit, num_fresh;
 	int dock_auto_pick, dock_peek_pick, dock_mod_pick, dbl_pick;
-	int pin_top, npin_cat, npins_draft;
-	char pin_cat[DOCK_CAT][24];
-	u8 pin_on[DOCK_CAT];
-	char pins_draft[DOCK_MAXPINS][24];
 	int held_x0, held_y0, held_x1, held_y1;
 	struct st_hit hits[ST_MAX_HITS];
 	int nhits;
@@ -17697,73 +17692,15 @@ static const char *st_dock_mod_name(int i)
 
 static int st_dock_auto_y(void) { return 28; }
 static int st_dock_peek_y(void) { return 28 + st_row_h(); }
-static int st_dock_dhead_y(void) { return st_dock_peek_y() + st_row_h() + 5; }
-static int st_dock_dbl_y(void) { return st_dock_dhead_y() + st_row_h() + 1; }
-static int st_dock_mhead_y(void) { return st_dock_dbl_y() + st_row_h() + 6; }
-static int st_dock_mod_y(void) { return st_dock_mhead_y() + st_row_h() + 1; }
-static int st_dock_phead_y(void) { return st_dock_mod_y() + st_row_h() + 6; }
-static int st_dock_pin_y(void) { return st_dock_phead_y() + st_row_h() + 2; }
-static int st_dock_pin_rows(void)
-{
-	int r = (ST_BTN_Y - 4 - st_dock_pin_y() - 2) / st_row_h();
-
-	if (r < 1)
-		r = 1;
-	if (r > 6)
-		r = 6;
-	return r;
-}
-
-static int st_pin_in_draft(struct settings *s, const char *name)
-{
-	int i;
-
-	for (i = 0; i < s->npins_draft; i++)
-		if (!strcasecmp(s->pins_draft[i], name))
-			return 1;
-	return 0;
-}
-
-static void st_pin_toggle(struct settings *s, const char *name)
-{
-	int i;
-
-	for (i = 0; i < s->npins_draft; i++)
-		if (!strcasecmp(s->pins_draft[i], name)) {
-			memmove(s->pins_draft[i], s->pins_draft[i + 1],
-				(s->npins_draft - i - 1) * sizeof(s->pins_draft[0]));
-			s->npins_draft--;
-			return;
-		}
-	if (s->npins_draft < DOCK_MAXPINS)
-		strncpy(s->pins_draft[s->npins_draft++], name, 23);
-}
-
-static void st_cat_add(struct settings *s, const char *name)
-{
-	int i;
-
-	if (!name || !*name)
-		return;
-	for (i = 0; i < s->npin_cat; i++)
-		if (!strcasecmp(s->pin_cat[i], name))
-			return;
-	if (s->npin_cat < DOCK_CAT)
-		strncpy(s->pin_cat[s->npin_cat++], name, 23);
-}
+static int st_dock_dhead_y(void) { return st_dock_peek_y() + st_row_h() + 9; }
+static int st_dock_dbl_y(void) { return st_dock_dhead_y() + st_row_h() + 2; }
+static int st_dock_mhead_y(void) { return st_dock_dbl_y() + st_row_h() + 9; }
+static int st_dock_mod_y(void) { return st_dock_mhead_y() + st_row_h() + 2; }
 
 static void st_draw_dock(struct win *w)
 {
 	struct settings *s = w->data;
-	int x0 = w->x + ST_CX, y0 = w->y;
-	int i, rows = st_dock_pin_rows(), top = s->pin_top;
-	int rh = st_row_h(), lx, ly, lh, lw, sx;
 
-	if (top > s->npin_cat - rows)
-		top = s->npin_cat - rows;
-	if (top < 0)
-		top = 0;
-	s->pin_top = top;
 	st_checkbox(w, 0, st_dock_auto_y(), s->dock_auto_pick, "Auto-hide the dock",
 		    SH_DOCKAUTO, 0);
 	st_checkbox(w, 0, st_dock_peek_y(), s->dock_peek_pick,
@@ -17789,44 +17726,6 @@ static void st_draw_dock(struct win *w)
 			st_radio(w, x, y, s->dock_mod_pick == j, lab, SH_DOCKMOD, j);
 			x += 20 + str_w(lab) + 6;
 		}
-	}
-	st_heading(w, 0, st_dock_phead_y(), "Pinned applications");
-	lx = x0;
-	ly = y0 + st_dock_pin_y();
-	lh = rows * rh + 2;
-	lw = ST_CW - (s->npin_cat > rows ? 14 : 0);
-	fill(lx, ly, lx + lw, ly + lh, WHITE);
-	rect(lx, ly, lw, lh, BLACK);
-	for (i = 0; i < rows; i++) {
-		int idx = top + i, ry, k, on;
-
-		if (idx >= s->npin_cat)
-			break;
-		ry = ly + 1 + i * rh;
-		rect(lx + 4, ry + 1, 11, 11, BLACK);
-		on = st_pin_in_draft(s, s->pin_cat[idx]);
-		s->pin_on[idx] = (u8)on;
-		if (on)
-			for (k = 0; k < 9; k++) {
-				fill(lx + 5 + k, ry + 2 + k, lx + 6 + k, ry + 3 + k, BLACK);
-				fill(lx + 13 - k, ry + 2 + k, lx + 14 - k, ry + 3 + k, BLACK);
-			}
-		text(lx + 20, ry + 1, s->pin_cat[idx], BLACK);
-		st_record(s, ST_CX + 1, st_dock_pin_y() + 1 + i * rh,
-			  ST_CX + lw, st_dock_pin_y() + 1 + (i + 1) * rh,
-			  SH_PIN, idx);
-	}
-	if (s->npin_cat > rows) {
-		sx = lx + lw;
-		rect(sx, ly, 14, lh, BLACK);
-		for (i = 0; i < 4; i++) {
-			fill(sx + 7 - i, ly + 4 + i, sx + 8 + i, ly + 5 + i, BLACK);
-			fill(sx + 7 - i, ly + lh - 5 - i, sx + 8 + i, ly + lh - 4 - i, BLACK);
-		}
-		st_record(s, ST_CX + lw, st_dock_pin_y(), ST_CX + lw + 14,
-			  st_dock_pin_y() + lh / 2, SH_PINUP, 0);
-		st_record(s, ST_CX + lw, st_dock_pin_y() + lh / 2, ST_CX + lw + 14,
-			  st_dock_pin_y() + lh, SH_PINDN, 0);
 	}
 }
 
@@ -18284,9 +18183,6 @@ static void st_apply(struct win *w)
 	dock_peek = s->dock_peek_pick;
 	dock_modifier = s->dock_mod_pick;
 	dbl_action = s->dbl_pick;
-	ndock_pins = s->npins_draft;
-	memcpy(dock_pins, s->pins_draft, DOCK_MAXPINS * sizeof(*dock_pins));
-	dock_pins_init = 1;
 	if (!dock_autohide)
 		dock_shown = 1;
 	dock_dirty = 1;
@@ -18496,22 +18392,6 @@ static void st_click(struct win *w, int x, int y, int dbl)
 				s->dock_mod_pick = h->val;
 				st_rdraw(w, ST_CX - 4, st_dock_mod_y() - 1, ST_W,
 					 st_dock_mod_y() + st_row_h() + 1);
-			}
-			break;
-		case SH_PIN:
-			if (h->val >= 0 && h->val < s->npin_cat) {
-				st_pin_toggle(s, s->pin_cat[h->val]);
-				st_rdraw(w, ST_CX - 2, st_dock_pin_y() - 2, ST_W, ST_BTN_Y - 2);
-			}
-			break;
-		case SH_PINUP:
-		case SH_PINDN:
-			if (s->npin_cat > st_dock_pin_rows()) {
-				if (h->kind == SH_PINUP)
-					s->pin_top = max(0, s->pin_top - 1);
-				else
-					s->pin_top = min(s->npin_cat - st_dock_pin_rows(), s->pin_top + 1);
-				st_rdraw(w, ST_CX - 2, st_dock_pin_y() - 2, ST_W, ST_BTN_Y - 2);
 			}
 			break;
 		}
@@ -18832,7 +18712,6 @@ static void settings(void)
 {
 	struct settings *s;
 	struct win *w;
-	int i;
 
 	if (st_win) {
 		win_present(st_win);
@@ -18864,20 +18743,6 @@ static void settings(void)
 	s->dock_peek_pick = dock_peek;
 	s->dock_mod_pick = dock_modifier;
 	s->dbl_pick = dbl_action;
-	s->npins_draft = ndock_pins;
-	memcpy(s->pins_draft, dock_pins, sizeof(s->pins_draft));
-	/* (the pinned apps first, then every app that can be launched) */
-	for (i = 0; i < ndock_pins; i++)
-		st_cat_add(s, dock_pins[i]);
-	for (i = 0; i < NAPPS; i++)
-		st_cat_add(s, apps[i].name);
-	sdk_scan();
-	for (i = 0; i < nsdk; i++)
-		st_cat_add(s, sdk_names[i]);
-#ifdef APPDISK
-	for (i = 0; i < npf; i++)
-		st_cat_add(s, pf_apps[i]);
-#endif
 	memcpy(s->cfg_pick, saver_cfg, sizeof(s->cfg_pick));
 	s->list_top = saver_kind >= SV_LIST_N ? saver_kind - SV_LIST_N + 1 : 0;
 	s->num_edit = NF_NONE;

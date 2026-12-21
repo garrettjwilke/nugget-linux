@@ -78,8 +78,8 @@ the screen. It has:
   apps, with a label strip above it naming the highlighted app; it appears
   when the pointer is pushed past the screen's bottom edge (optionally with
   Command, Option or Shift held), and can be pinned always-visible in
-  Settings; its pinned apps and double-click action live on the Dock page.
-  The dock's **Edit** button enters a modal edit mode with a dithered
+  Settings; its auto-hide, activation modifier and double-click action live
+  on the Dock page. The dock's **Edit** button enters a modal edit mode with a dithered
   desktop: add up to 10 apps via the + slots, select an app to move it left
   or right or remove it, then **Save** or **Cancel**
 - the triangle menu lists the currently running apps above Empty Trash, so
@@ -93,8 +93,8 @@ the screen. It has:
 - built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - Settings is a tabbed panel (as NugWiki's): Date & Time, Sound, Screensaver,
-  Mouse speed, Dock (auto-hide, brief peek, dock activate modifier, title bar
-  double-click action and pinned apps), and Desktop (Wallpaper and Network).
+  Mouse speed, Dock (auto-hide, brief peek, dock activate modifier and title
+  bar double-click action), and Desktop (Wallpaper and Network).
   The Screensaver page has
   a minutes box (0: never) with up/down arrows, a scrollable list of
   screensavers with a Preview button, and settings under it for the chosen
