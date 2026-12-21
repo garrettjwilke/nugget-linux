@@ -480,13 +480,18 @@ static int dock_autohide = 1;
 static int dock_peek = 1;
 enum { DOCK_MOD_NONE, DOCK_MOD_CMD, DOCK_MOD_OPT, DOCK_MOD_SHIFT };
 static int dock_modifier = DOCK_MOD_NONE;
-#define DOCK_MAXPINS	8
-#define DOCK_MAXENT	12
+#define DOCK_MAXPINS	10
+#define DOCK_MAXENT	10
+#define DOCK_PICK_MAX	24
 struct dockent;
 static char (*dock_pins)[24];
+static char (*dock_edit_pins)[24];
+static char (*dock_pick)[24];
 static struct dockent *dock_ents;
-static int ndock_pins;
+static int ndock_pins, ndock_edit;
 static int dock_pins_init;
+static int dock_edit, dock_sel, dock_add_at;
+static int dock_pick_n, dock_pick_top;
 static const char *const dock_default_pins[] = {
 	"NugEdit", "Scribble", "Calculator", "NugMon", "NugTerm",
 };
@@ -539,6 +544,7 @@ static struct rect r_and(struct rect a, struct rect b)
 }
 
 static int r_empty(struct rect r) { return r.x0 >= r.x1 || r.y0 >= r.y1; }
+
 static int r_eq(struct rect a, struct rect b)
 {
 	return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1;
@@ -549,6 +555,15 @@ static struct rect R(int x0, int y0, int x1, int y1)
 	struct rect r = { x0, y0, x1, y1 };
 
 	return r;
+}
+
+static struct rect r_union(struct rect a, struct rect b)
+{
+	if (r_empty(a))
+		return b;
+	if (r_empty(b))
+		return a;
+	return R(min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), max(a.y1, b.y1));
 }
 
 static int r_in(struct rect r, int x, int y)
@@ -2309,17 +2324,20 @@ static int dock_fit(void)
 
 static int dock_visible(void)
 {
-	return (dock_shown || !dock_autohide);
+	return (dock_shown || !dock_autohide || dock_edit);
 }
 
 static struct rect dock_rect(void)
 {
-	int n = dock_n < dock_fit() ? dock_n : dock_fit();
+	int n = dock_edit ? DOCK_MAXPINS : (dock_n < dock_fit() ? dock_n : dock_fit());
 	int w = n > 0 ? 2 * DOCK_PAD + n * DOCK_CELL + (n - 1) * DOCK_GAP : 0;
 	int x = (SW - w) / 2;
 
 	return R(x, SH - DOCK_H, x + w, SH);
 }
+
+static int dock_btn_w(const char *s) { return str_w(s) + 10; }
+
 
 /* the strip above the dock: the highlighted app's name, in the centre */
 static struct rect dock_label_rect(void)
@@ -2327,13 +2345,20 @@ static struct rect dock_label_rect(void)
 	struct rect d = dock_rect();
 	int i, n = dock_n < dock_fit() ? dock_n : dock_fit();
 	int w = d.x1 - d.x0, cx = (d.x0 + d.x1) / 2, h = font_h + 6, x;
+	int btns = dock_edit ? dock_btn_w("Cancel") + 4 + dock_btn_w("Save")
+			     : dock_btn_w("Edit") + 10;
 
 	for (i = 0; i < n; i++) {
-		int tw = str_w(dock_ents[i].name) + 12;
+		int tw = str_w(dock_ents[i].name) + 12 + btns;
 
 		if (tw > w)
 			w = tw;
 	}
+	if (dock_edit && w < 2 * DOCK_PAD + DOCK_MAXPINS * DOCK_CELL +
+	    (DOCK_MAXPINS - 1) * DOCK_GAP)
+		w = 2 * DOCK_PAD + DOCK_MAXPINS * DOCK_CELL + (DOCK_MAXPINS - 1) * DOCK_GAP;
+	if (!dock_edit && w < dock_btn_w("Edit") + 8)
+		w = dock_btn_w("Edit") + 8;
 	if (w > SW - 4)
 		w = SW - 4;
 	if (w < 1)
@@ -2343,17 +2368,133 @@ static struct rect dock_label_rect(void)
 		x = 0;
 	if (x + w > SW)
 		x = SW - w;
-	return R(x, SH - DOCK_H - h, x + w, SH - DOCK_H);
+	{
+		int by = r_empty(d) ? SH : SH - DOCK_H;
+
+		return R(x, by - h, x + w, by);
+	}
+}
+
+static struct rect dock_edit_btn_rect(void)
+{
+	struct rect l = dock_label_rect();
+	const char *s = dock_edit ? "Save" : "Edit";
+	int w = dock_btn_w(s);
+
+	return R(l.x1 - 3 - w, l.y0 + 2, l.x1 - 3, l.y1 - 2);
+}
+
+static struct rect dock_cancel_btn_rect(void)
+{
+	struct rect l = dock_label_rect(), e = dock_edit_btn_rect();
+	int w = dock_btn_w("Cancel");
+
+	return R(e.x0 - 4 - w, l.y0 + 2, e.x0 - 4, l.y1 - 2);
+}
+
+static struct rect dock_ctrl_rect(void)
+{
+	struct rect l = dock_label_rect();
+	int h = font_h + 6;
+
+	if (!dock_edit || dock_sel < 0 || dock_add_at >= 0)
+		return R(0, 0, 0, 0);
+	return R(l.x0, l.y0 - h, l.x1, l.y0);
+}
+
+static const char *dock_ctrl_label(int i)
+{
+	return i == 0 ? "Move Left" : i == 1 ? "Move Right" : "Remove";
+}
+
+static int dock_ctrl_btn_rect(int which, struct rect *out)
+{
+	struct rect c = dock_ctrl_rect();
+	int w[3], i, total = 0, x;
+
+	if (r_empty(c))
+		return 0;
+	for (i = 0; i < 3; i++) {
+		w[i] = str_w(dock_ctrl_label(i)) + 10;
+		total += w[i] + (i ? 8 : 0);
+	}
+	x = c.x0 + (c.x1 - c.x0 - total) / 2;
+	if (x < c.x0 + 3)
+		x = c.x0 + 3;
+	for (i = 0; i < 3; i++) {
+		if (i == which) {
+			*out = R(x, c.y0 + 2, x + w[i], c.y1 - 2);
+			return 1;
+		}
+		x += w[i] + 8;
+	}
+	return 0;
+}
+
+#define DOCK_PICK_ROWS	8
+static int dock_pick_rows(void)
+{
+	int r = dock_pick_n > 0 ? dock_pick_n : 1;
+
+	return r > DOCK_PICK_ROWS ? DOCK_PICK_ROWS : r;
+}
+
+static struct rect dock_add_rect(void)
+{
+	struct rect l = dock_label_rect();
+	int rows = dock_pick_rows(), rh = font_h + 2;
+	int h = font_h + 4 + rows * rh + 4, y0, y1;
+
+	if (!dock_edit || dock_add_at < 0)
+		return R(0, 0, 0, 0);
+	y1 = l.y0;
+	y0 = y1 - h;
+	if (y0 < MBH)
+		y0 = MBH;
+	return R(l.x0, y0, l.x1, y1);
+}
+
+static struct rect dock_add_row_rect(int i)
+{
+	struct rect a = dock_add_rect();
+	int rh = font_h + 2, x0 = a.x0 + 4, x1 = a.x1 - 4;
+	int y;
+
+	if (dock_pick_n > dock_pick_rows())
+		x1 = a.x1 - 16;
+	y = a.y0 + font_h + 4 + 2 + i * rh;
+	return R(x0, y, x1, y + rh);
+}
+
+static struct rect dock_add_scroll_rect(int down)
+{
+	struct rect a = dock_add_rect();
+	int rows = dock_pick_rows(), rh = font_h + 2;
+	int sx = a.x1 - 15, y0 = a.y0 + font_h + 4 + 2;
+	int h = rows * rh;
+
+	if (dock_pick_n <= rows)
+		return R(0, 0, 0, 0);
+	return down ? R(sx, y0 + h / 2, a.x1 - 3, y0 + h)
+		    : R(sx, y0, a.x1 - 3, y0 + h / 2);
 }
 
 static struct rect dock_full_rect(void)
 {
-	struct rect d = dock_rect(), l;
+	struct rect d = dock_rect(), l = dock_label_rect();
 
 	if (r_empty(d))
-		return d;
-	l = dock_label_rect();
+		return l;
 	return R(min(d.x0, l.x0), l.y0, max(d.x1, l.x1), d.y1);
+}
+
+static struct rect dock_ui_rect(void)
+{
+	struct rect u = dock_full_rect();
+
+	u = r_union(u, dock_ctrl_rect());
+	u = r_union(u, dock_add_rect());
+	return u;
 }
 
 static struct rect dock_cell(int i)
@@ -2401,8 +2542,8 @@ static void dock_sync(void)
 		return;
 	dock_dirty = 0;
 	dock_n = 0;
-	for (i = 0; i < ndock_pins; i++)
-		dock_add(dock_pins[i], 1);
+	for (i = 0; i < (dock_edit ? ndock_edit : ndock_pins); i++)
+		dock_add(dock_edit ? dock_edit_pins[i] : dock_pins[i], 1);
 	for (i = 0; i < nwins; i++) {
 		struct win *w = wins[i];
 		char nm[24];
@@ -2413,8 +2554,13 @@ static void dock_sync(void)
 		win_app_key(w, nm, sizeof(nm));
 		if (!nm[0])
 			continue;
-		dock_add(nm, 0);
 		k = dock_find(nm);
+		if (k < 0) {
+			if (dock_edit)
+				continue;
+			dock_add(nm, 0);
+			k = dock_find(nm);
+		}
 		if (k < 0)
 			continue;
 		if (!dock_ents[k].seq || w->seq < dock_ents[k].seq)
@@ -2467,7 +2613,7 @@ static void dock_changed(void)
 	dock_dirty = 1;
 	dock_sync();
 	if (dock_visible()) {
-		struct rect now = dock_full_rect();
+		struct rect now = dock_ui_rect();
 
 		if (!r_eq(old, now))
 			repaint(old);
@@ -2479,60 +2625,188 @@ static void dock_changed(void)
 
 static int dock_occludes(struct rect r)
 {
-	return dock_visible() && dock_n > 0 && !r_empty(r_and(r, dock_full_rect()));
+	if (dock_edit)
+		return 1;
+	return dock_visible() && !r_empty(r_and(r, dock_ui_rect()));
+}
+
+static void dock_button(struct rect b, const char *s)
+{
+	fill(b.x0, b.y0, b.x1, b.y1, WHITE);
+	rect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, BLACK);
+	text(b.x0 + (b.x1 - b.x0 - str_w(s)) / 2,
+	     b.y0 + (b.y1 - b.y0 - font_h) / 2, s, BLACK);
 }
 
 static void dock_draw(void)
 {
 	struct rect d, l, old = clip;
-	int i, n = dock_n < dock_fit() ? dock_n : dock_fit();
-	int hi;
+	int i, n = dock_edit ? DOCK_MAXPINS : (dock_n < dock_fit() ? dock_n : dock_fit());
+	int hi, rows, top;
 
-	if (!dock_visible() || n <= 0)
+	if (!dock_visible() && !dock_edit)
 		return;
 	d = dock_rect();
 	l = dock_label_rect();
 	old = clip;
-	clip = r_and(clip, dock_full_rect());
-	if (r_empty(clip))
+	clip = r_and(clip, dock_ui_rect());
+	if (r_empty(clip)) {
+		clip = old;
 		return;
+	}
 	fill(l.x0, l.y0, l.x1, l.y1, WHITE);
 	rect(l.x0, l.y0, l.x1 - l.x0, l.y1 - l.y0, BLACK);
-	hi = dock_held >= 0 ? dock_held : dock_hot;
-	if (hi >= 0 && hi < n) {
-		char lab[24];
-		int m = strlen(dock_ents[hi].name), lw = l.x1 - l.x0 - 6;
+	{
+		struct rect eb = dock_edit_btn_rect(), cb = dock_cancel_btn_rect();
+		int tx1 = dock_edit ? cb.x0 - 4 : eb.x0 - 4;
 
-		while (m > 1 && text_w(dock_ents[hi].name, m) > lw)
-			m--;
-		memcpy(lab, dock_ents[hi].name, m);
-		lab[m] = 0;
-		text(l.x0 + (l.x1 - l.x0 - str_w(lab)) / 2, l.y0 + 3, lab, BLACK);
-	}
-	fill(d.x0, d.y0, d.x1, d.y1, WHITE);
-	rect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0, BLACK);
-	fill(d.x0 + 1, d.y0 + 1, d.x1 - 1, d.y0 + 2, WHITE);
-	for (i = 0; i < n; i++) {
-		struct dockent *e = &dock_ents[i];
-		struct rect c = dock_cell(i);
-		int sel = i == dock_hot || i == dock_held;
-		int by = d.y1 - 5;
+		hi = dock_edit ? dock_sel : (dock_held >= 0 ? dock_held : dock_hot);
+		if (hi >= 0 && hi < dock_n) {
+			char lab[24];
+			int m = strlen(dock_ents[hi].name);
+			int lw = tx1 - (l.x0 + 4);
 
-		if (sel)
-			fill(c.x0, c.y0, c.x1, c.y1, INVERT);
-		if (!e->avail && !e->running)
-			draw_icon_dim(c.x0 + 2, c.y0, e->icon);
-		else
-			draw_icon(c.x0 + 2, c.y0, e->icon, sel, 1);
-		if (e->minimized) {		/* a little box: minimized */
-			rect(c.x0 + 13, by - 1, 11, 4, BLACK);
-		} else if (e->running) {	/* a filled bar: open */
-			fill(c.x0 + 13, by, c.x0 + 24, by + 2, BLACK);
+			if (lw < 8)
+				lw = 8;
+			while (m > 1 && text_w(dock_ents[hi].name, m) > lw)
+				m--;
+			memcpy(lab, dock_ents[hi].name, m);
+			lab[m] = 0;
+			text(l.x0 + 4 + (lw - str_w(lab)) / 2, l.y0 + 3, lab, BLACK);
 		}
-		if (e->focused)
-			fill(c.x0 + 13, by, c.x0 + 24, by + 1, BLACK);
+		if (dock_edit)
+			dock_button(cb, "Cancel");
+		dock_button(eb, dock_edit ? "Save" : "Edit");
+	}
+	if (dock_edit && dock_sel >= 0) {
+		struct rect c = dock_ctrl_rect();
+
+		if (!r_empty(c)) {
+			struct rect b;
+
+			fill(c.x0, c.y0, c.x1, c.y1, WHITE);
+			rect(c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0, BLACK);
+			for (i = 0; i < 3; i++)
+				if (dock_ctrl_btn_rect(i, &b))
+					dock_button(b, dock_ctrl_label(i));
+		}
+	}
+	if (n > 0) {
+		fill(d.x0, d.y0, d.x1, d.y1, WHITE);
+		rect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0, BLACK);
+		fill(d.x0 + 1, d.y0 + 1, d.x1 - 1, d.y0 + 2, WHITE);
+	}
+	for (i = 0; i < n; i++) {
+		struct rect c = dock_cell(i);
+		int filled = dock_edit ? i < ndock_edit : i < dock_n;
+
+		if (!filled) {
+			int cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
+
+			fill(cx - 5, cy - 1, cx + 6, cy + 1, BLACK);
+			fill(cx - 1, cy - 5, cx + 2, cy + 6, BLACK);
+			continue;
+		}
+		{
+			struct dockent *e = &dock_ents[i];
+			int sel = dock_edit ? i == dock_sel : (i == dock_hot || i == dock_held);
+			int by = d.y1 - 5;
+
+			if (sel)
+				fill(c.x0, c.y0, c.x1, c.y1, INVERT);
+			if (!e->avail && !e->running)
+				draw_icon_dim(c.x0 + 2, c.y0, e->icon);
+			else
+				draw_icon(c.x0 + 2, c.y0, e->icon, sel, 1);
+			if (!dock_edit) {
+				if (e->minimized)	/* a little box: minimized */
+					rect(c.x0 + 13, by - 1, 11, 4, BLACK);
+				else if (e->running)	/* a filled bar: open */
+					fill(c.x0 + 13, by, c.x0 + 24, by + 2, BLACK);
+				if (e->focused)
+					fill(c.x0 + 13, by, c.x0 + 24, by + 1, BLACK);
+			}
+		}
+	}
+	if (dock_edit && dock_add_at >= 0) {
+		struct rect a = dock_add_rect();
+
+		fill(a.x0, a.y0, a.x1, a.y1, WHITE);
+		rect(a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, BLACK);
+		text(a.x0 + 6, a.y0 + 2, "Add app", BLACK);
+		fill(a.x0 + 2, a.y0 + font_h + 4, a.x1 - 2, a.y0 + font_h + 5, BLACK);
+		rows = dock_pick_rows();
+		top = dock_pick_top;
+		if (top > dock_pick_n - rows)
+			top = dock_pick_n - rows;
+		if (top < 0)
+			top = 0;
+		dock_pick_top = top;
+		if (dock_pick_n <= 0)
+			text(a.x0 + 8, a.y0 + font_h + 7, "No apps to add", BLACK);
+		else
+			for (i = 0; i < rows && top + i < dock_pick_n; i++) {
+				struct rect r = dock_add_row_rect(i);
+
+				text(r.x0 + 4, r.y0 + 1, dock_pick[top + i], BLACK);
+			}
+		if (dock_pick_n > rows) {
+			struct rect su = dock_add_scroll_rect(0), sd = dock_add_scroll_rect(1);
+			int sx = (su.x0 + su.x1) / 2, k;
+
+			fill(su.x0, su.y0, su.x1, sd.y1, WHITE);
+			rect(su.x0, su.y0 - 1, su.x1 - su.x0, sd.y1 - su.y0 + 2, BLACK);
+			for (k = 0; k < 4; k++) {
+				fill(sx - k, su.y0 + 5 + k, sx + k + 1, su.y0 + 6 + k, BLACK);
+				fill(sx - k, sd.y1 - 6 - k, sx + k + 1, sd.y1 - 5 - k, BLACK);
+			}
+		}
 	}
 	clip = old;
+}
+
+/* a checkerboard dither over the screen, keeping half the pixels as they were */
+static void dither_fill(struct rect b)
+{
+	int y, b0, b1, k;
+
+	if (r_empty(b))
+		return;
+	b0 = b.x0 >> 3;
+	b1 = (b.x1 - 1) >> 3;
+	for (y = b.y0; y < b.y1; y++) {
+		u8 *row = fb + y * stride;
+		u8 d = 0x88 >> (y & 3);	/* (a diagonal dotted 25% dither) */
+		u8 m0 = 0xff >> (b.x0 & 7);
+		u8 m1 = 0xff << (7 - ((b.x1 - 1) & 7));
+
+		if (b0 == b1)
+			row[b0] ^= (u8)(d & m0 & m1);
+		else {
+			row[b0] ^= (u8)(d & m0);
+			for (k = b0 + 1; k < b1; k++)
+				row[k] ^= d;
+			row[b1] ^= (u8)(d & m1);
+		}
+	}
+}
+
+static void dither_over(struct rect r, struct rect skip)
+{
+	struct rect a = r_and(r, skip);
+
+	if (r_empty(a)) {
+		dither_fill(r);
+		return;
+	}
+	if (r.y0 < a.y0)
+		dither_fill(R(r.x0, r.y0, r.x1, a.y0));
+	if (a.y1 < r.y1)
+		dither_fill(R(r.x0, a.y1, r.x1, r.y1));
+	if (r.x0 < a.x0)
+		dither_fill(R(r.x0, a.y0, a.x0, a.y1));
+	if (a.x1 < r.x1)
+		dither_fill(R(a.x1, a.y0, r.x1, a.y1));
 }
 
 static int dock_item_at(int x, int y)
@@ -2543,6 +2817,20 @@ static int dock_item_at(int x, int y)
 		return -1;
 	dock_sync();
 	n = dock_n < dock_fit() ? dock_n : dock_fit();
+	for (i = 0; i < n; i++)
+		if (r_in(dock_cell(i), x, y))
+			return i;
+	return -1;
+}
+
+static int dock_slot_at(int x, int y)
+{
+	int i, n;
+
+	if (!r_in(dock_rect(), x, y))
+		return -1;
+	dock_sync();
+	n = dock_edit ? DOCK_MAXPINS : (dock_n < dock_fit() ? dock_n : dock_fit());
 	for (i = 0; i < n; i++)
 		if (r_in(dock_cell(i), x, y))
 			return i;
@@ -3790,8 +4078,10 @@ static void repaint_draw(struct rect r)
 		if (clip.y0 < MBH)
 			draw_menubar();
 	}
-	if (dock_visible() && dock_n > 0) {
-		clip = r_and(r, dock_full_rect());
+	if (dock_edit)
+		dither_over(r, dock_ui_rect());
+	if (dock_visible() || dock_edit) {
+		clip = r_and(r, dock_ui_rect());
 		dock_draw();
 	}
 	clip = old;
@@ -4123,7 +4413,7 @@ static struct win *dragging, *sizing;
 
 static int quiet(void)
 {
-	return open_menu >= 0 || VOL_UP || dragging || sizing;
+	return open_menu >= 0 || VOL_UP || dragging || sizing || dock_edit;
 }
 
 /* a window's content again (an app's, as it changes) */
@@ -15734,7 +16024,7 @@ static void desk_save(struct appc *c, const u8 *pat)
 static int saver_blocked(void)
 {
 	int blocked = cap_win || dragging || sizing || drag.active || fb != scr_fb ||
-		      saver_direct_busy() || full_c;
+		      saver_direct_busy() || full_c || dock_edit;
 	return blocked;
 }
 
@@ -20822,6 +21112,10 @@ static void ptr_pick(void)
 {
 	int i, j, k = 0;
 
+	if (dock_edit) {
+		ptr_shape(0);
+		return;
+	}
 	if (dock_visible() && dock_n > 0 && r_in(dock_full_rect(), mx, my) && open_menu < 0) {
 		ptr_shape(0);
 		return;
@@ -22605,7 +22899,7 @@ static void app_flush(struct appc *c, int force)
 			struct awin *a = w->data;
 			int k;
 
-			if (!w->tile && !w->shaded)
+			if (!w->tile && !w->shaded && !dock_edit)
 				for (k = 0; k < a->ndirty; k++)
 					repaint(R(w->x + a->dirty[k].x0, w->y + a->dirty[k].y0,
 						  w->x + a->dirty[k].x1, w->y + a->dirty[k].y1));
@@ -24803,6 +25097,195 @@ static struct rect grow_box(struct win *w)
 #define DOCK_PEEK_MS	1000
 static int dock_down;			/* the button went down on the dock */
 
+static void dock_pick_build(void)
+{
+	struct appent l[DOCK_PICK_MAX];
+	int n = app_list(l, DOCK_PICK_MAX), i, k;
+
+	dock_pick_n = 0;
+	for (i = 0; i < n && dock_pick_n < DOCK_PICK_MAX; i++) {
+		const char *name = l[i].name;
+		int used = 0;
+
+		if (!name || !*name)
+			continue;
+		for (k = 0; k < ndock_edit; k++)
+			if (!strcasecmp(dock_edit_pins[k], name)) {
+				used = 1;
+				break;
+			}
+		for (k = 0; !used && k < dock_pick_n; k++)
+			if (!strcasecmp(dock_pick[k], name))
+				used = 1;
+		if (!used) {
+			strncpy(dock_pick[dock_pick_n], name, 23);
+			dock_pick[dock_pick_n][23] = 0;
+			dock_pick_n++;
+		}
+	}
+}
+
+static void dock_edit_refresh(struct rect old)
+{
+	struct rect now;
+
+	dock_dirty = 1;
+	dock_sync();
+	now = dock_ui_rect();
+	repaint(r_union(old, now));
+	dock_prev_rect = now;
+}
+
+static void dock_edit_enter(void)
+{
+	int i;
+
+	for (i = 0; i < ndock_pins && i < DOCK_MAXPINS; i++)
+		strcpy(dock_edit_pins[i], dock_pins[i]);
+	ndock_edit = ndock_pins;
+	dock_edit = 1;
+	dock_sel = -1;
+	dock_add_at = -1;
+	dock_pick_n = 0;
+	dock_pick_top = 0;
+	dock_hot = -1;
+	dock_held = -1;
+	dock_shown = 1;
+	dock_hide_at = 0;
+	dock_dirty = 1;
+	dock_sync();
+	dock_prev_rect = dock_ui_rect();
+	repaint(R(0, 0, SW, SH));
+}
+
+static void dock_edit_exit(int save)
+{
+	if (save) {
+		ndock_pins = ndock_edit;
+		memcpy(dock_pins, dock_edit_pins, DOCK_MAXPINS * sizeof(*dock_pins));
+		dock_pins_init = 1;
+#ifdef FINDER
+		prefs_save();
+#endif
+	}
+	dock_edit = 0;
+	dock_sel = -1;
+	dock_add_at = -1;
+	dock_pick_n = 0;
+	dock_pick_top = 0;
+	dock_hot = -1;
+	dock_held = -1;
+	dock_hide_at = 0;
+	dock_dirty = 1;
+	dock_sync();
+	dock_prev_rect = dock_visible() ? dock_ui_rect() : R(0, 0, 0, 0);
+	repaint(R(0, 0, SW, SH));
+}
+
+static void dock_edit_click(int x, int y)
+{
+	struct rect old = dock_ui_rect();
+	struct rect b;
+	int i;
+
+	if (dock_add_at >= 0) {
+		int rows = dock_pick_rows();
+
+		if (!r_in(dock_add_rect(), x, y)) {
+			dock_add_at = -1;
+			dock_pick_n = 0;
+			dock_edit_refresh(old);
+			return;
+		}
+		if (dock_pick_n > rows) {
+			if (r_in(dock_add_scroll_rect(0), x, y)) {
+				if (dock_pick_top > 0)
+					dock_pick_top--;
+				dock_edit_refresh(old);
+				return;
+			}
+			if (r_in(dock_add_scroll_rect(1), x, y)) {
+				if (dock_pick_top < dock_pick_n - rows)
+					dock_pick_top++;
+				dock_edit_refresh(old);
+				return;
+			}
+		}
+		for (i = 0; i < rows; i++) {
+			struct rect r = dock_add_row_rect(i);
+
+			if (!r_in(r, x, y))
+				continue;
+			i += dock_pick_top;
+			if (i < dock_pick_n && ndock_edit < DOCK_MAXPINS) {
+				strcpy(dock_edit_pins[ndock_edit], dock_pick[i]);
+				dock_sel = ndock_edit;
+				ndock_edit++;
+			}
+			dock_add_at = -1;
+			dock_pick_n = 0;
+			dock_edit_refresh(old);
+			return;
+		}
+		return;
+	}
+	if (r_in(dock_edit_btn_rect(), x, y)) {
+		dock_edit_exit(1);
+		return;
+	}
+	if (r_in(dock_cancel_btn_rect(), x, y)) {
+		dock_edit_exit(0);
+		return;
+	}
+	if (dock_sel >= 0) {
+		for (i = 0; i < 3; i++)
+			if (dock_ctrl_btn_rect(i, &b) && r_in(b, x, y))
+				break;
+		if (i < 3) {
+			char t[24];
+
+			if (i == 0 && dock_sel > 0) {
+				strcpy(t, dock_edit_pins[dock_sel]);
+				strcpy(dock_edit_pins[dock_sel], dock_edit_pins[dock_sel - 1]);
+				strcpy(dock_edit_pins[dock_sel - 1], t);
+				dock_sel--;
+				dock_edit_refresh(old);
+			} else if (i == 1 && dock_sel + 1 < ndock_edit) {
+				strcpy(t, dock_edit_pins[dock_sel]);
+				strcpy(dock_edit_pins[dock_sel], dock_edit_pins[dock_sel + 1]);
+				strcpy(dock_edit_pins[dock_sel + 1], t);
+				dock_sel++;
+				dock_edit_refresh(old);
+			} else if (i == 2) {
+				if (dock_sel + 1 < ndock_edit)
+					memmove(dock_edit_pins[dock_sel], dock_edit_pins[dock_sel + 1],
+						(ndock_edit - dock_sel - 1) * sizeof(dock_edit_pins[0]));
+				ndock_edit--;
+				dock_sel = -1;
+				dock_edit_refresh(old);
+			}
+			return;
+		}
+	}
+	i = dock_slot_at(x, y);
+	if (i < 0)
+		return;
+	if (i < ndock_edit) {
+		if (dock_sel != i) {
+			dock_sel = i;
+			dock_edit_refresh(old);
+		}
+		return;
+	}
+	if (ndock_edit < DOCK_MAXPINS) {
+		dock_pick_build();
+		dock_pick_top = 0;
+		dock_add_at = ndock_edit;
+		dock_sel = -1;
+		dock_edit_refresh(old);
+	}
+}
+
 static int dock_blocked(void)
 {
 	int b = saver_on || full_c || cap_win || open_menu >= 0 || VOL_UP ||
@@ -24831,7 +25314,7 @@ static int dock_mod_ok(void)
 
 static void dock_edge_push(void)
 {
-	if (!dock_autohide || dock_shown || button || dock_blocked())
+	if (!dock_autohide || dock_shown || dock_edit || button || dock_blocked())
 		return;
 	if (!dock_mod_ok())
 		return;
@@ -24840,12 +25323,10 @@ static void dock_edge_push(void)
 
 static void dock_show(void)
 {
-	if (dock_shown || dock_blocked())
+	if (dock_shown || dock_edit || dock_blocked())
 		return;
 	dock_dirty = 1;
 	dock_sync();
-	if (dock_n <= 0)
-		return;
 	dock_shown = 1;
 	dock_hot = -1;
 	dock_hide_at = 0;
@@ -24857,9 +25338,9 @@ static void dock_hide(void)
 {
 	struct rect r;
 
-	if (!dock_shown || !dock_autohide || dock_held >= 0)
+	if (!dock_shown || !dock_autohide || dock_held >= 0 || dock_edit)
 		return;
-	r = dock_full_rect();
+	r = dock_ui_rect();
 	dock_shown = 0;
 	dock_hot = -1;
 	dock_hide_at = 0;
@@ -24869,7 +25350,7 @@ static void dock_hide(void)
 
 static void dock_peek_now(void)
 {
-	if (!dock_autohide || !dock_peek || saver_on || full_c || cap_win)
+	if (!dock_autohide || !dock_peek || dock_edit || saver_on || full_c || cap_win)
 		return;
 	if (!dock_shown)
 		dock_show();
@@ -24898,7 +25379,7 @@ static void dock_set_hot(int h)
 
 static void dock_mouse_moved(void)
 {
-	if (open_menu >= 0 || VOL_UP || saver_on || full_c || cap_win)
+	if (dock_edit || open_menu >= 0 || VOL_UP || saver_on || full_c || cap_win)
 		return;
 	dock_sync();
 	if (!dock_autohide) {
@@ -24924,6 +25405,11 @@ static int dock_mouse_down(void)
 {
 	int i;
 
+	if (dock_edit) {
+		dock_down = 1;
+		dock_edit_click(mx, my);
+		return 1;
+	}
 	if (modal()) {
 		if (dock_visible() && r_in(dock_full_rect(), mx, my))
 			return 1;
@@ -24933,6 +25419,10 @@ static int dock_mouse_down(void)
 		dock_down = 1;
 		if (open_menu >= 0) {
 			close_menu();
+			return 1;
+		}
+		if (r_in(dock_edit_btn_rect(), mx, my)) {
+			dock_edit_enter();
 			return 1;
 		}
 		dock_sync();
@@ -24953,6 +25443,10 @@ static int dock_mouse_up(void)
 {
 	int i;
 
+	if (dock_edit) {
+		dock_down = 0;
+		return 1;
+	}
 	if (!dock_down)
 		return 0;
 	dock_down = 0;
@@ -24972,6 +25466,12 @@ static void dock_tick(void)
 {
 	if (dock_dirty)
 		dock_changed();
+	if (dock_edit) {
+		dock_shown = 1;
+		dock_hide_at = 0;
+		dock_hot = -1;
+		return;
+	}
 	if (!dock_autohide) {
 		dock_shown = 1;
 		return;
@@ -25027,6 +25527,10 @@ static void mouse_down(void)
 	struct win *m = modal();
 	int i, t;
 
+	if (dock_edit) {
+		dock_mouse_down();
+		return;
+	}
 	{
 		struct win *nw = ngl_find();
 
@@ -25201,6 +25705,8 @@ static void mouse_down(void)
 static void mouse_moved(void)
 {
 	dock_mouse_moved();
+	if (dock_edit)
+		return;
 #ifdef FINDER
 	if (ren.on && ren.drag) {
 		ren_moved(mx);
@@ -25711,6 +26217,8 @@ static void keys_to_front(const char *s, int n)
 {
 	struct win *f = front();
 
+	if (dock_edit)
+		return;
 	if (saver_on) {
 		if (now_ms() < saver_grace_until) {
 			saver_suppress = 1;
@@ -25875,11 +26383,13 @@ int main(int argc, char **argv)
 	}
 	icons = calloc(I_COUNT, sizeof(*icons));
 	dock_pins = calloc(DOCK_MAXPINS, sizeof(*dock_pins));
+	dock_edit_pins = calloc(DOCK_MAXPINS, sizeof(*dock_edit_pins));
+	dock_pick = calloc(DOCK_PICK_MAX, sizeof(*dock_pick));
 	dock_ents = calloc(DOCK_MAXENT, sizeof(*dock_ents));
 #ifdef APPDISK
 	pf_apps = calloc(NPF, sizeof(*pf_apps));
 #endif
-	if (!icons || !dock_pins || !dock_ents
+	if (!icons || !dock_pins || !dock_edit_pins || !dock_pick || !dock_ents
 #ifdef APPDISK
 	    || !pf_apps
 #endif

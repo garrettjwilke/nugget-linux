@@ -78,7 +78,10 @@ the screen. It has:
   apps, with a label strip above it naming the highlighted app; it appears
   when the pointer is pushed past the screen's bottom edge (optionally with
   Command, Option or Shift held), and can be pinned always-visible in
-  Settings; its pinned apps and double-click action live on the Dock page
+  Settings; its pinned apps and double-click action live on the Dock page.
+  The dock's **Edit** button enters a modal edit mode with a dithered
+  desktop: add up to 10 apps via the + slots, select an app to move it left
+  or right or remove it, then **Save** or **Cancel**
 - the triangle menu lists the currently running apps above Empty Trash, so
   picking one brings its window to the front
 - NugLaunch: Command-Space opens a small box at the top to launch an app by
