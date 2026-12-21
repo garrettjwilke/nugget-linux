@@ -19,8 +19,36 @@
 # disk 1, to test the swap. (Old forms: "plus", "plus set", "plus set hd".)
 set -e
 cd "$(dirname "$0")"
-case "$*" in
-  ""|unified|"unified all"|"unified 68000"|"unified 68020") WHAT=unified; APPS_TARGET="${2:-${APPS:-all}}" ;;
+
+usage() {
+  cat <<EOF
+usage: $0 [target] [debug|--debug]
+
+Targets:
+  (none) | unified [all|68000|68020]  Unified auto-detecting HD00 + apps image (default)
+  68000                               68000-only HD00 + HD20_apps_68000.hda
+  68020                               68020/Radius-only HD00 + HD20_apps_68020.hda
+  hd | set | shell | all              Legacy single-arch / floppy targets
+
+Flags:
+  debug | --debug                     Enable kernel printk, bootlog, and SCC serial console (ttyS0);
+                                      outputs HD00_*_debug.hda so release images are never overwritten.
+  -h | --help                         Show this help message.
+EOF
+}
+
+ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    debug|--debug) DEBUG=1 ;;
+    -h|--help|help) usage; exit 0 ;;
+    *) ARGS+=("$arg") ;;
+  esac
+done
+DBG_SFX=${DEBUG:+_debug}
+
+case "${ARGS[*]}" in
+  ""|unified|"unified all"|"unified 68000"|"unified 68020") WHAT=unified; APPS_TARGET="${ARGS[1]:-${APPS:-all}}" ;;
   plus|mame|shell) WHAT=shell ;;
   "plus set"|"mame set"|"plus net"|set|net) WHAT=set ;;
   "plus set hd"|hd) WHAT=hd ;;
@@ -28,33 +56,33 @@ case "$*" in
   68000) WHAT=only68000 ;;
   68020) WHAT=only68020 ;;
   all) WHAT=all ;;
-  *) echo "usage: $0 [unified [68000|68020|all]|68000|68020|hd|set|shell|all]"; exit 1 ;;
+  *) usage >&2; exit 1 ;;
 esac
 if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell disk that failed stops it: make-dist.sh copied a broken one)
 if [ $WHAT = only68000 ]; then
-  echo "=== Building 68000 HD + HD20_apps_68000.hda ==="
+  echo "=== Building 68000 HD${DEBUG:+ (DEBUG)} + HD20_apps_68000.hda ==="
   DEBUG=${DEBUG:-} RADIUS= "$0" hd
   for d in ../nugbook ../nugsurf ../nugwiki; do
     [ -f "$d/Makefile" ] && make -C "$d" 68000 || true
   done
   cd floppy
   APP_ARCH=68000 ./mkapps-hda.sh build/apps ../../HD20_apps_68000.hda
-  ls -lh HD00_nugget_linux_68000.hda ../../HD20_apps_68000.hda
+  ls -lh HD00_nugget_linux_68000${DBG_SFX}.hda ../../HD20_apps_68000.hda
   exit 0
 fi
 if [ $WHAT = only68020 ]; then
-  echo "=== Building 68020/Radius HD + HD20_apps_68020.hda ==="
+  echo "=== Building 68020/Radius HD${DEBUG:+ (DEBUG)} + HD20_apps_68020.hda ==="
   DEBUG=${DEBUG:-} RADIUS=1 "$0" hd
   for d in ../nugbook ../nugsurf ../nugwiki; do
     [ -f "$d/Makefile" ] && make -C "$d" 68020 || true
   done
   cd floppy
   APP_ARCH=68020 ./mkapps-hda.sh build/apps ../../HD20_apps_68020.hda
-  ls -lh HD00_nugget_linux_68020.hda ../../HD20_apps_68020.hda
+  ls -lh HD00_nugget_linux_68020${DBG_SFX}.hda ../../HD20_apps_68020.hda
   exit 0
 fi
 if [ $WHAT = unified ]; then
-  echo "=== Building unified HD00 (68000 + 68020/Radius 16) + apps ($APPS_TARGET) ==="
+  echo "=== Building unified HD00${DEBUG:+ (DEBUG)} (68000 + 68020/Radius 16) + apps ($APPS_TARGET) ==="
   mkdir -p floppy/build/unified
   DEBUG=${DEBUG:-} RADIUS= "$0" hd
   cp -f floppy/build/stream-hd.bin floppy/build/unified/hd-68k.bin
@@ -80,8 +108,9 @@ if [ $WHAT = unified ]; then
     --kernel020 build/unified/hd-020.bin --root020 build/unified/romfs-020.bin \
     --size $((7 * 1024 * 1024)) --volname "Nugget HD" \
     --out nugget-68k-unified-hd.dsk
-  python3 -I mkhda.py nugget-68k-unified-hd.dsk build/scsidrvr.bin HD00_nugget_linux.hda
-  OUT_LIST="HD00_nugget_linux.hda"
+  UNIFIED_HDA="HD00_nugget_linux${DBG_SFX}.hda"
+  python3 -I mkhda.py nugget-68k-unified-hd.dsk build/scsidrvr.bin "$UNIFIED_HDA"
+  OUT_LIST="$UNIFIED_HDA"
   if [ "$APPS_TARGET" = all ]; then
     APP_ARCH=unified APPS_020_DIR=build/apps-68020 ./mkapps-hda.sh build/apps-68000 ../../HD20_apps.hda
     OUT_LIST="$OUT_LIST ../../HD20_apps.hda"
@@ -269,8 +298,8 @@ else
       mk ${PFX}-hd.dsk $HDS --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
     fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
-    HDA=${RADIUS:+HD00_nugget_linux_68020.hda}
-    HDA=${HDA:-HD00_nugget_linux_68000.hda}
+    HDA=${RADIUS:+HD00_nugget_linux_68020${DBG_SFX}.hda}
+    HDA=${HDA:-HD00_nugget_linux_68000${DBG_SFX}.hda}
     python3 -I mkhda.py ${PFX}-hd.dsk build/scsidrvr.bin $HDA
     FILES="${PFX}-hd.dsk $HDA $FILES"
   fi
