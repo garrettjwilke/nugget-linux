@@ -81,7 +81,7 @@ struct win_ops {
 };
 
 struct win {
-	int x, y, w, h, flags, tile, minw, minh;
+	int x, y, w, h, flags, tile, shaded, minw, minh;
 	char title[64];
 	void *data;
 	const struct win_ops *ops;

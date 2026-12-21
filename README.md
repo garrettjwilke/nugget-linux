@@ -68,9 +68,15 @@ the screen. It has:
   a View menu, a Trash that keeps what's put in it until it's emptied, and
   a RAM disk
 - each app's own menu bar while it's in front, and an Apps menu
-- opening an app that's already running brings its window (or minimized tile)
-  to the front instead of starting another copy; an SDK app can opt into
+- opening an app that's already running brings its window (or minimized dock
+  icon) to the front instead of starting another copy; an SDK app can opt into
   multiple instances with `NUG_MULTI`
+- windows have close and minimize boxes at the left of the title bar; title
+  bar double-click defaults to Window Shade (keeping just the title bar), and
+  can be set to Maximize or Minimize in Settings
+- an auto-hiding dock at the bottom shows pinned app shortcuts and running
+  apps; it can be pinned always-visible in Settings, and its pinned apps and
+  double-click action live on the Dock page
 - the triangle menu lists the currently running apps above Empty Trash, so
   picking one brings its window to the front
 - NugLaunch: Command-Space opens a small box at the top to launch an app by
@@ -82,7 +88,8 @@ the screen. It has:
 - built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - Settings is a tabbed panel (as NugWiki's): Date & Time, Sound, Screensaver,
-  Mouse speed, and Desktop (Wallpaper and Network). The Screensaver page has
+  Mouse speed, Dock (auto-hide, brief peek, title bar double-click action and
+  pinned apps), and Desktop (Wallpaper and Network). The Screensaver page has
   a minutes box (0: never) with up/down arrows, a scrollable list of
   screensavers with a Preview button, and settings under it for the chosen
   one: Flashing Bars (bars, speed alternating the colours), Bouncing Ball
