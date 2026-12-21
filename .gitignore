@@ -2,7 +2,6 @@
 # Microwindows clone are kept as patches (patches/, desktop/microwindows.patch).
 
 # third-party trees and reference copies
-/src/
 /src.sparsebundle/
 /mackerel-linux/
 /desktop/microwindows/
