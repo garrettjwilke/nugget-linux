@@ -75,8 +75,10 @@ the screen. It has:
   bar double-click defaults to Window Shade (keeping just the title bar), and
   can be set to Maximize or Minimize in Settings
 - an auto-hiding dock at the bottom shows pinned app shortcuts and running
-  apps; it can be pinned always-visible in Settings, and its pinned apps and
-  double-click action live on the Dock page
+  apps, with a label strip above it naming the highlighted app; it appears
+  when the pointer is pushed past the screen's bottom edge (optionally with
+  Command, Option or Shift held), and can be pinned always-visible in
+  Settings; its pinned apps and double-click action live on the Dock page
 - the triangle menu lists the currently running apps above Empty Trash, so
   picking one brings its window to the front
 - NugLaunch: Command-Space opens a small box at the top to launch an app by
@@ -88,8 +90,9 @@ the screen. It has:
 - built in: NugTerm (a terminal), NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - Settings is a tabbed panel (as NugWiki's): Date & Time, Sound, Screensaver,
-  Mouse speed, Dock (auto-hide, brief peek, title bar double-click action and
-  pinned apps), and Desktop (Wallpaper and Network). The Screensaver page has
+  Mouse speed, Dock (auto-hide, brief peek, dock activate modifier, title bar
+  double-click action and pinned apps), and Desktop (Wallpaper and Network).
+  The Screensaver page has
   a minutes box (0: never) with up/down arrows, a scrollable list of
   screensavers with a Preview button, and settings under it for the chosen
   one: Flashing Bars (bars, speed alternating the colours), Bouncing Ball

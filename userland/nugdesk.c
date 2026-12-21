@@ -478,6 +478,8 @@ enum { DBL_MAX, DBL_MIN, DBL_SHADE };
 static int dbl_action = DBL_SHADE;	/* title bar double-click: Window Shade */
 static int dock_autohide = 1;
 static int dock_peek = 1;
+enum { DOCK_MOD_NONE, DOCK_MOD_CMD, DOCK_MOD_OPT, DOCK_MOD_SHIFT };
+static int dock_modifier = DOCK_MOD_NONE;
 #define DOCK_MAXPINS	8
 #define DOCK_MAXENT	12
 struct dockent;
@@ -2266,7 +2268,6 @@ static void draw_frame(struct win *w)
 #define DOCK_CELL	36
 #define DOCK_GAP	2
 #define DOCK_PAD	4
-#define DOCK_TRIGGER	5
 
 struct dockent {
 	char name[24];
@@ -2291,6 +2292,7 @@ static int dock_avail(const char *name);
 static void dock_peek_now(void);
 static void dock_show(void);
 static void dock_hide(void);
+static void dock_edge_push(void);
 static void win_app_key(struct win *w, char *out, int n);
 #ifdef FINDER
 static int desk_focused(void);
@@ -2317,6 +2319,41 @@ static struct rect dock_rect(void)
 	int x = (SW - w) / 2;
 
 	return R(x, SH - DOCK_H, x + w, SH);
+}
+
+/* the strip above the dock: the highlighted app's name, in the centre */
+static struct rect dock_label_rect(void)
+{
+	struct rect d = dock_rect();
+	int i, n = dock_n < dock_fit() ? dock_n : dock_fit();
+	int w = d.x1 - d.x0, cx = (d.x0 + d.x1) / 2, h = font_h + 6, x;
+
+	for (i = 0; i < n; i++) {
+		int tw = str_w(dock_ents[i].name) + 12;
+
+		if (tw > w)
+			w = tw;
+	}
+	if (w > SW - 4)
+		w = SW - 4;
+	if (w < 1)
+		w = 1;
+	x = cx - w / 2;
+	if (x < 0)
+		x = 0;
+	if (x + w > SW)
+		x = SW - w;
+	return R(x, SH - DOCK_H - h, x + w, SH - DOCK_H);
+}
+
+static struct rect dock_full_rect(void)
+{
+	struct rect d = dock_rect(), l;
+
+	if (r_empty(d))
+		return d;
+	l = dock_label_rect();
+	return R(min(d.x0, l.x0), l.y0, max(d.x1, l.x1), d.y1);
 }
 
 static struct rect dock_cell(int i)
@@ -2430,7 +2467,7 @@ static void dock_changed(void)
 	dock_dirty = 1;
 	dock_sync();
 	if (dock_visible()) {
-		struct rect now = dock_rect();
+		struct rect now = dock_full_rect();
 
 		if (!r_eq(old, now))
 			repaint(old);
@@ -2442,21 +2479,36 @@ static void dock_changed(void)
 
 static int dock_occludes(struct rect r)
 {
-	return dock_visible() && dock_n > 0 && !r_empty(r_and(r, dock_rect()));
+	return dock_visible() && dock_n > 0 && !r_empty(r_and(r, dock_full_rect()));
 }
 
 static void dock_draw(void)
 {
-	struct rect d, old = clip;
+	struct rect d, l, old = clip;
 	int i, n = dock_n < dock_fit() ? dock_n : dock_fit();
+	int hi;
 
 	if (!dock_visible() || n <= 0)
 		return;
 	d = dock_rect();
+	l = dock_label_rect();
 	old = clip;
-	clip = r_and(clip, d);
+	clip = r_and(clip, dock_full_rect());
 	if (r_empty(clip))
 		return;
+	fill(l.x0, l.y0, l.x1, l.y1, WHITE);
+	rect(l.x0, l.y0, l.x1 - l.x0, l.y1 - l.y0, BLACK);
+	hi = dock_held >= 0 ? dock_held : dock_hot;
+	if (hi >= 0 && hi < n) {
+		char lab[24];
+		int m = strlen(dock_ents[hi].name), lw = l.x1 - l.x0 - 6;
+
+		while (m > 1 && text_w(dock_ents[hi].name, m) > lw)
+			m--;
+		memcpy(lab, dock_ents[hi].name, m);
+		lab[m] = 0;
+		text(l.x0 + (l.x1 - l.x0 - str_w(lab)) / 2, l.y0 + 3, lab, BLACK);
+	}
 	fill(d.x0, d.y0, d.x1, d.y1, WHITE);
 	rect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0, BLACK);
 	fill(d.x0 + 1, d.y0 + 1, d.x1 - 1, d.y0 + 2, WHITE);
@@ -3739,7 +3791,7 @@ static void repaint_draw(struct rect r)
 			draw_menubar();
 	}
 	if (dock_visible() && dock_n > 0) {
-		clip = r_and(r, dock_rect());
+		clip = r_and(r, dock_full_rect());
 		dock_draw();
 	}
 	clip = old;
@@ -15153,6 +15205,12 @@ static void prefs_more(const char *b)
 		dock_autohide = p[14] == '1';
 	if ((p = strstr(b, "dock_peek=")))
 		dock_peek = p[10] == '1';
+	if ((p = strstr(b, "dock_mod="))) {
+		int v = atoi_(p + 9);
+
+		if (v >= DOCK_MOD_NONE && v <= DOCK_MOD_SHIFT)
+			dock_modifier = v;
+	}
 	if ((p = strstr(b, "dbl_action="))) {
 		int v = atoi_(p + 11);
 
@@ -15401,6 +15459,9 @@ static int prefs_text(char *b)
 	}
 	q = put_str(put_str(q, "dock_autohide="), dock_autohide ? "1\n" : "0\n");
 	q = put_str(put_str(q, "dock_peek="), dock_peek ? "1\n" : "0\n");
+	q = put_str(q, "dock_mod=");
+	q = put_num(q, (unsigned long)dock_modifier, 0);
+	*q++ = '\n';
 	q = put_str(q, "dbl_action=");
 	q = put_num(q, (unsigned long)dbl_action, 0);
 	*q++ = '\n';
@@ -16729,7 +16790,7 @@ static const char *st_page_name(int i)
 }
 enum { H_NONE = -1, H_CANCEL, H_OK, H_SET, H_UP, H_DOWN, H_WALL, H_NET, H_PREVIEW, H_NLRESET };
 enum { SH_PAGE, SH_FIELD, SH_SPUP, SH_SPDN, SH_ACT, SH_MSPEED, SH_AUTOBOOT,
-       SH_DOCKAUTO, SH_DOCKPEEK, SH_DBL, SH_PIN, SH_PINDN, SH_PINUP };
+       SH_DOCKAUTO, SH_DOCKPEEK, SH_DBL, SH_DOCKMOD, SH_PIN, SH_PINDN, SH_PINUP };
 enum { NF_NONE = -1, NF_WAIT = 0, NF_PARAM = 1 };
 
 static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -16755,7 +16816,7 @@ struct settings {
 	int autoboot_pick;
 	int cfg_pick[NSAVER][SAVER_MAX_PAR];
 	int list_top, num_edit, num_fresh;
-	int dock_auto_pick, dock_peek_pick, dbl_pick;
+	int dock_auto_pick, dock_peek_pick, dock_mod_pick, dbl_pick;
 	int pin_top, npin_cat, npins_draft;
 	char pin_cat[DOCK_CAT][24];
 	u8 pin_on[DOCK_CAT];
@@ -17334,11 +17395,23 @@ static void st_draw_mouse(struct win *w)
 	}
 }
 
-static int st_dock_auto_y(void) { return 30; }
-static int st_dock_peek_y(void) { return 30 + st_row_h(); }
-static int st_dock_dhead_y(void) { return st_dock_peek_y() + st_row_h() + 6; }
-static int st_dock_dbl_y(int i) { return st_dock_dhead_y() + st_row_h() + 2 + i * st_row_h(); }
-static int st_dock_phead_y(void) { return st_dock_dbl_y(2) + st_row_h() + 6; }
+static const char *st_dock_mod_name(int i)
+{
+	switch (i) {
+	case DOCK_MOD_CMD: return "Command";
+	case DOCK_MOD_OPT: return "Option";
+	case DOCK_MOD_SHIFT: return "Shift";
+	default: return "None";
+	}
+}
+
+static int st_dock_auto_y(void) { return 28; }
+static int st_dock_peek_y(void) { return 28 + st_row_h(); }
+static int st_dock_dhead_y(void) { return st_dock_peek_y() + st_row_h() + 5; }
+static int st_dock_dbl_y(void) { return st_dock_dhead_y() + st_row_h() + 1; }
+static int st_dock_mhead_y(void) { return st_dock_dbl_y() + st_row_h() + 6; }
+static int st_dock_mod_y(void) { return st_dock_mhead_y() + st_row_h() + 1; }
+static int st_dock_phead_y(void) { return st_dock_mod_y() + st_row_h() + 6; }
 static int st_dock_pin_y(void) { return st_dock_phead_y() + st_row_h() + 2; }
 static int st_dock_pin_rows(void)
 {
@@ -17406,9 +17479,27 @@ static void st_draw_dock(struct win *w)
 	st_checkbox(w, 0, st_dock_peek_y(), s->dock_peek_pick,
 		    "Show dock briefly when minimizing", SH_DOCKPEEK, 0);
 	st_heading(w, 0, st_dock_dhead_y(), "Double-click title bar");
-	st_radio(w, 0, st_dock_dbl_y(0), s->dbl_pick == DBL_MAX, "Maximize", SH_DBL, DBL_MAX);
-	st_radio(w, 0, st_dock_dbl_y(1), s->dbl_pick == DBL_MIN, "Minimize", SH_DBL, DBL_MIN);
-	st_radio(w, 0, st_dock_dbl_y(2), s->dbl_pick == DBL_SHADE, "Window Shade", SH_DBL, DBL_SHADE);
+	{
+		static const char *const dl[] = { "Maximize", "Minimize", "Window Shade" };
+		static const int dv[] = { DBL_MAX, DBL_MIN, DBL_SHADE };
+		int x = 0, j, y = st_dock_dbl_y();
+
+		for (j = 0; j < 3; j++) {
+			st_radio(w, x, y, s->dbl_pick == dv[j], dl[j], SH_DBL, dv[j]);
+			x += 20 + str_w(dl[j]) + 6;
+		}
+	}
+	st_heading(w, 0, st_dock_mhead_y(), "Dock activate modifier");
+	{
+		int x = 0, j, y = st_dock_mod_y();
+
+		for (j = DOCK_MOD_NONE; j <= DOCK_MOD_SHIFT; j++) {
+			const char *lab = st_dock_mod_name(j);
+
+			st_radio(w, x, y, s->dock_mod_pick == j, lab, SH_DOCKMOD, j);
+			x += 20 + str_w(lab) + 6;
+		}
+	}
 	st_heading(w, 0, st_dock_phead_y(), "Pinned applications");
 	lx = x0;
 	ly = y0 + st_dock_pin_y();
@@ -17901,6 +17992,7 @@ static void st_apply(struct win *w)
 	autoboot = s->autoboot_pick ? 1 : 0;
 	dock_autohide = s->dock_auto_pick;
 	dock_peek = s->dock_peek_pick;
+	dock_modifier = s->dock_mod_pick;
 	dbl_action = s->dbl_pick;
 	ndock_pins = s->npins_draft;
 	memcpy(dock_pins, s->pins_draft, DOCK_MAXPINS * sizeof(*dock_pins));
@@ -17909,7 +18001,7 @@ static void st_apply(struct win *w)
 		dock_shown = 1;
 	dock_dirty = 1;
 	dock_changed();
-	if (dock_autohide && dock_shown && !r_in(dock_rect(), mx, my))
+	if (dock_autohide && dock_shown && !r_in(dock_full_rect(), mx, my))
 		dock_hide();
 	saver_touch();
 	prefs_save();
@@ -18103,12 +18195,17 @@ static void st_click(struct win *w, int x, int y, int dbl)
 			break;
 		case SH_DBL:
 			if (h->val >= DBL_MAX && h->val <= DBL_SHADE && h->val != s->dbl_pick) {
-				int old = s->dbl_pick;
-
 				s->dbl_pick = h->val;
-				st_rdraw(w, ST_CX - 4, st_dock_dbl_y(0) - 1, ST_W,
-					 st_dock_dbl_y(2) + st_row_h() + 1);
-				(void)old;
+				st_rdraw(w, ST_CX - 4, st_dock_dbl_y() - 1, ST_W,
+					 st_dock_dbl_y() + st_row_h() + 1);
+			}
+			break;
+		case SH_DOCKMOD:
+			if (h->val >= DOCK_MOD_NONE && h->val <= DOCK_MOD_SHIFT &&
+			    h->val != s->dock_mod_pick) {
+				s->dock_mod_pick = h->val;
+				st_rdraw(w, ST_CX - 4, st_dock_mod_y() - 1, ST_W,
+					 st_dock_mod_y() + st_row_h() + 1);
 			}
 			break;
 		case SH_PIN:
@@ -18475,6 +18572,7 @@ static void settings(void)
 	s->autoboot_pick = autoboot;
 	s->dock_auto_pick = dock_autohide;
 	s->dock_peek_pick = dock_peek;
+	s->dock_mod_pick = dock_modifier;
 	s->dbl_pick = dbl_action;
 	s->npins_draft = ndock_pins;
 	memcpy(s->pins_draft, dock_pins, sizeof(s->pins_draft));
@@ -20724,7 +20822,7 @@ static void ptr_pick(void)
 {
 	int i, j, k = 0;
 
-	if (dock_visible() && dock_n > 0 && r_in(dock_rect(), mx, my) && open_menu < 0) {
+	if (dock_visible() && dock_n > 0 && r_in(dock_full_rect(), mx, my) && open_menu < 0) {
 		ptr_shape(0);
 		return;
 	}
@@ -21980,7 +22078,7 @@ static int aw_visible(struct win *w, struct rect *out, int lim)
 			o = vol_rect();
 #endif
 		else if (dock_visible() && dock_n > 0)
-			o = dock_rect();
+			o = dock_full_rect();
 		else
 			break;
 		for (j = 0; j < n; j++) {
@@ -24716,6 +24814,30 @@ static int dock_blocked(void)
 	return b;
 }
 
+static int dock_mod_ok(void)
+{
+	int m;
+
+	if (dock_modifier == DOCK_MOD_NONE)
+		return 1;
+	m = shift_state();
+	switch (dock_modifier) {
+	case DOCK_MOD_CMD: return (m & 4) != 0;
+	case DOCK_MOD_OPT: return (m & 2) != 0;
+	case DOCK_MOD_SHIFT: return (m & 1) != 0;
+	}
+	return 1;
+}
+
+static void dock_edge_push(void)
+{
+	if (!dock_autohide || dock_shown || button || dock_blocked())
+		return;
+	if (!dock_mod_ok())
+		return;
+	dock_show();
+}
+
 static void dock_show(void)
 {
 	if (dock_shown || dock_blocked())
@@ -24727,7 +24849,7 @@ static void dock_show(void)
 	dock_shown = 1;
 	dock_hot = -1;
 	dock_hide_at = 0;
-	dock_prev_rect = dock_rect();
+	dock_prev_rect = dock_full_rect();
 	repaint(dock_prev_rect);
 }
 
@@ -24737,7 +24859,7 @@ static void dock_hide(void)
 
 	if (!dock_shown || !dock_autohide || dock_held >= 0)
 		return;
-	r = dock_rect();
+	r = dock_full_rect();
 	dock_shown = 0;
 	dock_hot = -1;
 	dock_hide_at = 0;
@@ -24758,16 +24880,20 @@ static void dock_peek_now(void)
 static void dock_set_hot(int h)
 {
 	int n = dock_n < dock_fit() ? dock_n : dock_fit();
+	int old = dock_hot;
 
 	if (h < 0 || h >= n)
 		h = -1;
-	if (h == dock_hot)
+	if (h == old)
 		return;
-	if (dock_hot >= 0 && dock_hot < n && dock_visible())
-		repaint(dock_cell(dock_hot));
 	dock_hot = h;
-	if (dock_hot >= 0 && dock_visible())
-		repaint(dock_cell(dock_hot));
+	if (!dock_visible())
+		return;
+	if (old >= 0 && old < n)
+		repaint(dock_cell(old));
+	if (h >= 0)
+		repaint(dock_cell(h));
+	repaint(dock_label_rect());
 }
 
 static void dock_mouse_moved(void)
@@ -24780,7 +24906,7 @@ static void dock_mouse_moved(void)
 		return;
 	}
 	if (dock_shown) {
-		if (r_in(dock_rect(), mx, my)) {
+		if (r_in(dock_full_rect(), mx, my)) {
 			dock_hide_at = 0;
 			dock_set_hot(dock_item_at(mx, my));
 		} else {
@@ -24790,11 +24916,8 @@ static void dock_mouse_moved(void)
 				dock_peek_at = 0;
 			}
 		}
-	} else {
+	} else
 		dock_set_hot(-1);
-		if (!button && my >= SH - DOCK_TRIGGER && !dock_blocked())
-			dock_show();
-	}
 }
 
 static int dock_mouse_down(void)
@@ -24802,30 +24925,25 @@ static int dock_mouse_down(void)
 	int i;
 
 	if (modal()) {
-		if (dock_visible() && r_in(dock_rect(), mx, my))
+		if (dock_visible() && r_in(dock_full_rect(), mx, my))
 			return 1;
 		return 0;
 	}
-	if (dock_visible()) {
-		if (r_in(dock_rect(), mx, my)) {
-			dock_down = 1;
-			if (open_menu >= 0) {
-				close_menu();
-				return 1;
-			}
-			dock_sync();
-			i = dock_item_at(mx, my);
-			if (i >= 0) {
-				dock_held = i;
-				dock_hot = i;
-				dock_hide_at = 0;
-				repaint(dock_cell(i));
-			}
+	if (dock_visible() && r_in(dock_full_rect(), mx, my)) {
+		dock_down = 1;
+		if (open_menu >= 0) {
+			close_menu();
 			return 1;
 		}
-	} else if (my >= SH - DOCK_TRIGGER && !dock_blocked()) {
-		dock_show();
-		dock_down = 1;
+		dock_sync();
+		i = dock_item_at(mx, my);
+		if (i >= 0) {
+			dock_held = i;
+			dock_hot = i;
+			dock_hide_at = 0;
+			repaint(dock_cell(i));
+			repaint(dock_label_rect());
+		}
 		return 1;
 	}
 	return 0;
@@ -24840,8 +24958,10 @@ static int dock_mouse_up(void)
 	dock_down = 0;
 	i = dock_held;
 	dock_held = -1;
-	if (i >= 0 && dock_visible())
+	if (i >= 0 && dock_visible()) {
 		repaint(dock_cell(i));
+		repaint(dock_label_rect());
+	}
 	if (i >= 0 && dock_visible() && dock_item_at(mx, my) == i)
 		dock_activate(i);
 	dock_set_hot(dock_item_at(mx, my));
@@ -24866,12 +24986,9 @@ static void dock_tick(void)
 		}
 		return;
 	}
-	if (!dock_shown) {
-		if (!button && my >= SH - DOCK_TRIGGER && !dock_blocked())
-			dock_show();
+	if (!dock_shown)
 		return;
-	}
-	if (dock_held >= 0 || r_in(dock_rect(), mx, my)) {
+	if (dock_held >= 0 || r_in(dock_full_rect(), mx, my)) {
 		dock_hide_at = 0;
 		return;
 	}
@@ -25479,8 +25596,15 @@ static void script_step(void)
 			*script++ = 0;
 		p = line + 5;
 		if (!strncmp(line, "move ", 5)) {
+			int y;
+
 			x = num(&p);
-			pointer_to(x, num(&p), button);
+			y = num(&p);
+			/* (a move past the screen's bottom: a push at its edge,
+			 * for testing the dock's reveal) */
+			if (y >= SH && !button)
+				dock_edge_push();
+			pointer_to(x, y, button);
 		} else if (!strcmp(line, "down"))
 			pointer_to(mx, my, 1);
 		else if (!strcmp(line, "up"))
@@ -25815,7 +25939,7 @@ int main(int argc, char **argv)
 	dock_sync();
 	if (!dock_autohide) {
 		dock_shown = 1;
-		dock_prev_rect = dock_rect();
+		dock_prev_rect = dock_full_rect();
 	}
 	clock_tick();
 	repaint(R(0, 0, SW, SH));
@@ -26020,8 +26144,17 @@ int main(int argc, char **argv)
 						x = mx, y = my;
 						moved = 0;
 					}
-					x += mouse_step((signed char)mbuf[1], &mouse_remx);
-					y -= mouse_step((signed char)mbuf[2], &mouse_remy);
+					{
+						int dx = mouse_step((signed char)mbuf[1], &mouse_remx);
+						int dy = -mouse_step((signed char)mbuf[2], &mouse_remy);
+
+						/* (at the bottom edge already: moving further
+						 * down is a push past it, for the dock) */
+						if (!b && my >= SH - 1 && dy > 0)
+							dock_edge_push();
+						x += dx;
+						y += dy;
+					}
 #ifdef MACPLUS
 					if (kc)		/* (the kernel's moved it already) */
 						x = kc->x, y = kc->y;
