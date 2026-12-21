@@ -323,6 +323,35 @@ static u8 probe_68020(void)
 	return (u8)found;
 }
 
+static u8 probe_radius_rom(void)
+{
+	volatile u32 *vec2 = (volatile u32 *)0x08;	/* Vector 2: Bus Error */
+	u32 old_vec2;
+	u16 old_sr;
+	u32 magic = 0, id = 0, ok = 0;
+
+	__asm__ __volatile__("move.w %%sr, %0\n\tmove.w #0x2700, %%sr"
+			     : "=d"(old_sr) : : "memory");
+	old_vec2 = *vec2;
+	__asm__ __volatile__(
+		"	move.l	%%sp, %%a1\n"
+		"	lea	1f(%%pc), %%a0\n"
+		"	move.l	%%a0, (%3)\n"
+		"	move.l	0x00C80000, %0\n"
+		"	move.l	0x00C80008, %1\n"
+		"	moveq	#1, %2\n"
+		"	bra.s	2f\n"
+		"1:	move.l	%%a1, %%sp\n"
+		"	moveq	#0, %2\n"
+		"2:\n"
+		: "=&d"(magic), "=&d"(id), "=&d"(ok)
+		: "a"(vec2)
+		: "a0", "a1", "memory", "cc");
+	*vec2 = old_vec2;
+	__asm__ __volatile__("move.w %0, %%sr" : : "d"(old_sr) : "memory");
+	return (ok && magic == 0x55AAAA55UL && (id & 0xFFFF0000UL) == 0x52410000UL) ? 1 : 0;
+}
+
 static void message(const char *s)
 {
 	text_at(MSG_Y, s);
@@ -539,7 +568,10 @@ void stage2_main(void)
 				total = len1 = s2_header.k020_len;
 				if (s2_header.root020_off)
 					s2_header.root_off = s2_header.root020_off;
-				message("LOADING 68020");
+				message(probe_radius_rom() ? "LOADING RADIUS 16" : "LOADING 68020");
+			} else {
+				message(is_68020 ? (probe_radius_rom() ? "LOADING RADIUS 16" : "LOADING 68020")
+						 : "LOADING 68000");
 			}
 		}
 		if (len1 > high)

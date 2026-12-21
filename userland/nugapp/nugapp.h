@@ -121,6 +121,13 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 /* as nug_bits, its rows stride words apart (a part of a bigger bitmap) */
 void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *bits, int stride, int how);
 void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
+/* fast XOR selection highlight over a uniform character grid (cw x ch cells,
+ * rows spaced step_y apart from x0, y0); inverts cells between (r0,c0) and
+ * (r1,c1) in either order. row_bounds may be NULL to use [0, max_cols). */
+void nug_hilite_span(int win, int x0, int y0, int cw, int ch, int step_y,
+		     int r0, int c0, int r1, int c1, int max_cols,
+		     int (*row_bounds)(int row, int *c_start, int *c_end, void *ctx),
+		     void *ctx);
 void nug_beep(void);
 int nug_direct(int win);	/* 1: drawn on the screen itself, now */
 /* (drawn on the screen itself) where its left edge is on the screen: a

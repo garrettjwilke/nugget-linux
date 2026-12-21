@@ -2396,6 +2396,34 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 	msg(NP_SCROLL, win, f, 6, NULL, 0);
 }
 
+void nug_hilite_span(int win, int x0, int y0, int cw, int ch, int step_y,
+		     int r0, int c0, int r1, int c1, int max_cols,
+		     int (*row_bounds)(int row, int *c_start, int *c_end, void *ctx),
+		     void *ctx)
+{
+	int r;
+
+	if (r0 > r1 || (r0 == r1 && c0 > c1)) {
+		int t;
+		t = r0; r0 = r1; r1 = t;
+		t = c0; c0 = c1; c1 = t;
+	}
+	if (r0 == r1 && c0 == c1)
+		return;
+	for (r = r0; r <= r1; r++) {
+		int lo = 0, hi = max_cols, a, b;
+
+		if (row_bounds && !row_bounds(r, &lo, &hi, ctx))
+			continue;
+		a = (r == r0 && c0 > lo) ? c0 : lo;
+		b = (r == r1 && c1 < hi) ? c1 : hi;
+		if (a < b) {
+			int ry = y0 + r * step_y;
+			nug_fill(win, x0 + a * cw, ry, x0 + b * cw, ry + ch, NUG_INVERT);
+		}
+	}
+}
+
 void nug_beep(void) { msg(NP_BEEP, 0, NULL, 0, NULL, 0); }
 
 /* ---- sound: notes to /dev/sound (the kernel's queue) ---- */
