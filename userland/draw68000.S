@@ -58,6 +58,32 @@
 	and.b	%d0,(%a1)+
 	.endif
 2:	move.w	%d5,%d1
+#ifdef __mc68020__
+	lsr.w	#2,%d1
+	jra	40f
+30:
+	.ifc	\op,put
+	move.l	%d0,(%a1)+
+	move.l	%d0,(%a1)+
+	move.l	%d0,(%a1)+
+	move.l	%d0,(%a1)+
+	.endif
+	.ifc	\op,inv
+	eor.l	%d0,(%a1)+
+	eor.l	%d0,(%a1)+
+	eor.l	%d0,(%a1)+
+	eor.l	%d0,(%a1)+
+	.endif
+	.ifc	\op,dim
+	and.l	%d0,(%a1)+
+	and.l	%d0,(%a1)+
+	and.l	%d0,(%a1)+
+	and.l	%d0,(%a1)+
+	.endif
+40:	dbra	%d1,30b
+	move.w	%d5,%d1
+	and.w	#3,%d1
+#endif
 	jra	4f
 3:
 	.ifc	\op,put
@@ -164,6 +190,21 @@ FN(fill_rows):
 	moveq	#0,%d2
 	move.b	(%a2)+,%d2
 	add.w	%d2,%d1
+#ifdef __mc68020__
+	cmp.w	#16,%d1
+	jlt	20f
+	swap	%d0			/* 68020: emit 16-bit word in one unaligned write */
+	.ifc	\emit,set
+	or.w	%d0,(%a0)+
+	.else
+	move.w	%d0,%d2
+	not.w	%d2
+	and.w	%d2,(%a0)+
+	.endif
+	clr.w	%d0
+	sub.w	#16,%d1
+20:
+#endif
 	cmp.w	#8,%d1
 	jlt	3f
 2:	rol.l	#8,%d0			/* a whole byte: put */

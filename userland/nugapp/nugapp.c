@@ -65,6 +65,10 @@ static unsigned char *scr;		/* (mapped at the first lease) */
 #else
 #include "../../src/linux/arch/m68k/include/asm/macplus_cursor.h"
 #endif
+#if __has_include("font6x13.h")
+#include "font6x13.h"
+#define NUGAPP_DIRECT_MONO 1
+#endif
 static struct macplus_cursor *skc;
 static int skc_held;
 static int scr_stride;
@@ -1957,20 +1961,62 @@ static void scr_fill(int x0, int y0, int x1, int y1, int pat, const unsigned cha
 
 		if (pat == NUG_INVERT) {
 			row[b0] ^= m0;
+#ifdef __mc68020__
+			{
+				unsigned char *q = row + b0 + 1;
+				int rem = b1 - b0 - 1;
+				while (rem >= 4) {
+					*(unsigned long *)q ^= 0xffffffffUL;
+					q += 4;
+					rem -= 4;
+				}
+				while (rem-- > 0)
+					*q++ ^= 0xff;
+			}
+#else
 			for (b = b0 + 1; b < b1; b++)
 				row[b] ^= 0xff;
+#endif
 			if (b0 != b1)
 				row[b1] ^= m1;
 		} else if (pat == NUG_DIM) {
 			row[b0] &= ~(v & m0);
+#ifdef __mc68020__
+			{
+				unsigned char *q = row + b0 + 1;
+				int rem = b1 - b0 - 1;
+				unsigned long kv = ~((unsigned long)v * 0x01010101UL);
+				while (rem >= 4) {
+					*(unsigned long *)q &= kv;
+					q += 4;
+					rem -= 4;
+				}
+				while (rem-- > 0)
+					*q++ &= ~v;
+			}
+#else
 			for (b = b0 + 1; b < b1; b++)
 				row[b] &= ~v;
+#endif
 			if (b0 != b1)
 				row[b1] &= ~(v & m1);
 		} else {
 			row[b0] = (row[b0] & ~m0) | (v & m0);
 			if (b0 != b1) {
+#ifdef __mc68020__
+				unsigned char *q = row + b0 + 1;
+				int rem = b1 - b0 - 1;
+				unsigned long v32 = (unsigned long)v * 0x01010101UL;
+				while (rem >= 4) {
+					*(unsigned long *)q = v32;
+					q += 4;
+					rem -= 4;
+				}
+				while (rem-- > 0)
+					*q++ = v;
+#else
 				memset(row + b0 + 1, v, b1 - b0 - 1);
+#endif
 				row[b1] = (row[b1] & ~m1) | (v & m1);
 			}
 		}
@@ -2056,14 +2102,80 @@ void nug_frame(int win, int x0, int y0, int x1, int y1)
 	msg(NP_FRAME, win, f, 4, NULL, 0);
 }
 
+#ifdef NUGAPP_DIRECT_MONO
+static void scr_text_mono(int sx, int sy, int color, const char *s, int n)
+{
+	int r, i, clear = (color == NUG_TEXT_WHITE || color == NUG_CELLS_INVERSE);
+	int x_byte = sx >> 3, nb0 = sx & 7;
+
+	if (color == NUG_CELLS || color == NUG_CELLS_INVERSE)
+		scr_fill(sx, sy, sx + n * 6, sy + 13,
+			 color == NUG_CELLS ? NUG_WHITE : NUG_BLACK, NULL, 0, 0);
+	for (r = 0; r < 13; r++) {
+		unsigned char *dst = scr + (sy + r) * scr_stride + x_byte;
+		unsigned long acc = 0;
+		int nb = nb0;
+
+		for (i = 0; i < n; i++) {
+			unsigned char ch = (unsigned char)s[i];
+			unsigned long g = (ch >= 32 && ch < 127)
+				? (unsigned long)font6x13[(ch - 32) * 13 + r] : 0;
+			acc |= (g << 24) >> nb;
+			nb += 6;
+#ifdef __mc68020__
+			if (nb >= 16) {
+				unsigned short w = (unsigned short)(acc >> 16);
+				if (clear)
+					*(unsigned short *)dst &= (unsigned short)~w;
+				else
+					*(unsigned short *)dst |= w;
+				dst += 2;
+				acc <<= 16;
+				nb -= 16;
+			}
+#endif
+			while (nb >= 8) {
+				unsigned char b = (unsigned char)(acc >> 24);
+				if (clear)
+					*dst++ &= (unsigned char)~b;
+				else
+					*dst++ |= b;
+				acc <<= 8;
+				nb -= 8;
+			}
+		}
+		while (acc) {
+			unsigned char b = (unsigned char)(acc >> 24);
+			if (clear)
+				*dst++ &= (unsigned char)~b;
+			else
+				*dst++ |= b;
+			acc <<= 8;
+		}
+	}
+}
+#endif
+
 void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
 {
 	short f[4] = { x, y, font, color };
 
+	if (n <= 0)
+		return;
 	if (n > 200)
 		n = 200;
 	if (clip_on && outside(win, x, y, x + nug_text_w(font, s, n), y + nug_font_h(font)))
 		return;
+#ifdef NUGAPP_DIRECT_MONO
+	if (nug_direct(win) && scr && font == NUG_MONO && !clip_on &&
+	    x >= 0 && y >= 0 && x + n * 6 <= dr[win].w && y + 13 <= dr[win].h) {
+		int sx = x + dr[win].x, sy = y + dr[win].y;
+		pend_wait(win, x, y, x + n * 6, y + 13);
+		ptr_guard(sx, sy, sx + n * 6, sy + 13);
+		scr_text_mono(sx, sy, color, s, n);
+		return;
+	}
+#endif
 	ptr_desk(win);
 	pend_note(win, x, y, x + nug_text_w(font, s, n), y + nug_font_h(font));
 	msg(NP_TEXT, win, f, 4, s, n);
