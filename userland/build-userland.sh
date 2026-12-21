@@ -70,10 +70,13 @@ while read -r p; do
   mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
 done < busybox.links
 # init: nuginit (nuginit.c: a few KB, where BusyBox's init held ~28 KB for
-# good), which mounts /proc and /tmp, runs /etc/rc, and keeps a shell on
-# tty1 and askfirst on the modem port
+# good), which mounts /proc, /tmp and the FAT SCSI disks, launches NugDesk
+# directly on autoboot (zero BusyBox execs), or runs /etc/rc and keeps a shell
+# on tty1 and askfirst on the modem port
 rm -f $R/sbin/init $R/linuxrc
-${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS -msep-data -fno-common \
+INIT_DEFS="${NET:+-DNET_MOUNTS}"
+if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then INIT_DEFS="$INIT_DEFS -DHD_MOUNTS"; fi
+${CROSS}gcc --sysroot=$SYSROOT -Os $CPU_CFLAGS $INIT_DEFS -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/sbin/init $U/nuginit.c
 rm -f $R/sbin/init.gdb
@@ -168,24 +171,11 @@ if [ -n "$NET" ]; then
   install -m 644 $U/www/index.html $R/www/index.html
   install -m 755 $U/www/fetch.cgi $R/www/cgi-bin/fetch
 fi
-# Pin Home to SCSI ID 1, Apps to SCSI ID 2 and the NugWiki corpus to SCSI ID 3
-# so they are not grabbed by auto-probe. The corpus mount is read-only.
-# Mount Home first: its Settings checkbox (autoboot) can then skip the
-# banner, meminfo and all the other TTY output and go straight to NugDesk.
+# Pin Home to SCSI ID 1, Apps to SCSI ID 2 and the NugWiki corpus to SCSI ID 3:
+# nuginit mounts them directly in C (and sets /tmp/.home, /tmp/.apps) so /etc/rc
+# doesn't need to fork BusyBox 4x. On autoboot, nuginit skips /etc/rc altogether.
 if [ -n "$NET" ]; then
   cat > $R/etc/rc <<'RC'
-home_mounted=
-apps_mounted=
-mount -t macfat scsi1 /root 2>/dev/null && home_mounted=1
-RC
-  if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
-    cat >> $R/etc/rc <<'RC'
-mount -t macfat scsi2 /apps 2>/dev/null && apps_mounted=1
-mkdir -p /root/nugwiki
-mount -t macfat -o ro scsi3 /root/nugwiki 2>/dev/null
-RC
-  fi
-  cat >> $R/etc/rc <<'RC'
 [ -f /root/.config/nugdesk/autoboot ] && exit 0
 RC
 fi
@@ -208,11 +198,11 @@ echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" 
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
 if [ -n "$NET" ]; then
   cat >> $R/etc/rc <<'RC'
-[ -n "$home_mounted" ] && echo 'FAT SCSI disk mounted on /root.'
+[ -e /tmp/.home ] && echo 'FAT SCSI disk mounted on /root.'
 RC
   if [ -n "$RADIUS" ] || [ -n "$HDROOT" ]; then
     cat >> $R/etc/rc <<'RC'
-[ -n "$apps_mounted" ] && echo 'Apps SCSI disk mounted on /apps.'
+[ -e /tmp/.apps ] && echo 'Apps SCSI disk mounted on /apps.'
 RC
   fi
 fi

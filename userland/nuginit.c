@@ -22,6 +22,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <linux/kd.h>
 #include <sys/mount.h>
@@ -55,7 +56,8 @@ static struct {
 #define NKEPT	(sizeof(kept) / sizeof(kept[0]))
 
 /* argv[0] the program; on tty (if one) as its controlling terminal */
-static pid_t start(const char *path, char *const argv[], const char *tty)
+static pid_t start(const char *path, char *const argv[], char *const envp[],
+		   const char *tty, const char *cwd)
 {
 	pid_t pid = vfork();
 
@@ -77,18 +79,39 @@ static pid_t start(const char *path, char *const argv[], const char *tty)
 			dup2(0, 1);
 			dup2(0, 2);
 		}
-		execv(path, argv);
+		if (cwd)
+			chdir(cwd);
+		if (envp)
+			execve(path, argv, envp);
+		else
+			execv(path, argv);
 		_exit(127);
 	}
 	return pid;
 }
 
+static void touch(const char *path)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	if (fd >= 0)
+		close(fd);
+}
+
 int main(void)
 {
 	static char *const rc[] = { "sh", "/etc/rc", 0 };
+	static char *const desk_argv[] = { "/bin/nugdesk", 0 };
+	static char *const desk_env[] = {
+		"HOME=/root",
+		"PATH=/bin:/sbin:/usr/bin",
+		"TERM=linux",
+		0
+	};
 	struct sigaction sa;
 	pid_t pid;
 	unsigned i;
+	int autoboot = 0;
 
 	if (getpid() != 1)
 		return 1;
@@ -103,6 +126,18 @@ int main(void)
 	mount("tmp", "/tmp", "ramfs", 0, 0);
 	syscall(SYS_syslog, 8, 0, 4);	/* the console log level: warnings up */
 
+#ifdef NET_MOUNTS
+	/* Mount FAT SCSI disks directly in init to avoid spawning BusyBox 4x. */
+	if (mount("scsi1", "/root", "macfat", 0, 0) == 0)
+		touch("/tmp/.home");
+#ifdef HD_MOUNTS
+	if (mount("scsi2", "/apps", "macfat", 0, 0) == 0)
+		touch("/tmp/.apps");
+	mkdir("/root/nugwiki", 0755);
+	mount("scsi3", "/root/nugwiki", "macfat", MS_RDONLY, 0);
+#endif
+#endif
+
 	/* which of them this machine has (the Lisa: no serial port) */
 	for (i = 0; i < NKEPT; i++) {
 		int fd = open(kept[i].tty, O_RDWR | O_NONBLOCK | O_NOCTTY);
@@ -113,16 +148,30 @@ int main(void)
 			close(fd);
 	}
 
-	pid = start("/bin/sh", rc, 0);
-	while (pid > 0 && !stop && wait(0) != pid)
-		;
+	/* Autoboot straight into NugDesk without spawning /bin/sh for /etc/rc or /etc/profile. */
+	if (!kept[0].absent &&
+	    access("/root/.config/nugdesk/autoboot", F_OK) == 0 &&
+	    access("/bin/nugdesk", X_OK) == 0) {
+		touch("/tmp/.autoboot");
+		kept[0].pid = start("/bin/nugdesk", desk_argv, desk_env, kept[0].tty, "/root");
+		if (kept[0].pid > 0)
+			autoboot = 1;
+		else
+			kept[0].pid = 0;
+	}
+
+	if (!autoboot) {
+		pid = start("/bin/sh", rc, 0, 0, 0);
+		while (pid > 0 && !stop && wait(0) != pid)
+			;
+	}
 	while (!stop) {
 		int waiting = 0;
 
 		for (i = 0; i < NKEPT && !stop; i++) {
 			if (kept[i].absent || kept[i].pid)
 				continue;
-			kept[i].pid = start(kept[i].path, kept[i].argv, kept[i].tty);
+			kept[i].pid = start(kept[i].path, kept[i].argv, 0, kept[i].tty, 0);
 			if (kept[i].pid < 0)
 				kept[i].pid = 0;
 		}
@@ -158,6 +207,8 @@ int main(void)
 	kill(-1, SIGKILL);
 	while (wait(0) > 0)
 		;
+	umount("/root/nugwiki");
+	umount("/apps");
 	umount("/root");
 	umount("/mnt");
 	sync();
