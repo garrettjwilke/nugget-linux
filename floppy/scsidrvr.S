@@ -39,9 +39,12 @@ dqel:	.long	0			| qLink
 	.short	0			| dQDrvSz2 (high)
 
 cdb:	.byte	0, 0, 0, 0, 0, 0
-tib:	.short	1			| scInc: buffer, count
+tib:	.short	1			| scInc: buffer, 512 bytes (one sector)
 tib_buf: .long	0
-tib_len: .long	0
+	.long	512
+	.short	5			| scLoop: repeat scInc for each block
+	.long	-10
+tib_cnt: .long	0
 	.short	7			| scStop
 	.long	0, 0
 stat:	.short	0
@@ -139,7 +142,7 @@ d_prime:
 	moveq	#0x08,%d7
 1:	tst.l	%d4
 	beq.s	p_ok
-	moveq	#64,%d5			| up to 32 KB a command
+	move.l	#128,%d5		| up to 64 KB a command
 	cmp.l	%d5,%d4
 	bhs.s	2f
 	move.l	%d4,%d5
@@ -162,7 +165,7 @@ p_err:	moveq	#-36,%d0		| ioErr
 p_out:	movea.l	%a3,%a0
 	movea.l	%a4,%a1
 	movem.l	(%sp)+,%d3-%d7/%a2-%a4
-	bra.s	done
+	bra.w	done
 
 | D5 blocks at partition block D3, to or from A2; command D7.
 | Z set if it went well. Tries twice.
@@ -189,10 +192,8 @@ xfer1:
 	clr.b	5(%a0)
 	lea	tib_buf(%pc),%a0
 	move.l	%a2,(%a0)
-	move.l	%d5,%d0
-	lsl.l	#8,%d0
-	add.l	%d0,%d0
-	move.l	%d0,4(%a0)		| tib_len
+	lea	tib_cnt(%pc),%a0
+	move.l	%d5,(%a0)
 	lea	fail(%pc),%a0
 	clr.w	(%a0)
 	subq.w	#2,%sp			| the result, for each call
@@ -212,7 +213,7 @@ xfer1:
 	tst.w	(%sp)
 	bne.s	6f
 	pea	tib(%pc)
-	moveq	#5,%d0			| SCSIRead
+	moveq	#8,%d0			| SCSIRBlind (polled per 512B sector via scLoop)
 	cmpi.b	#0x0A,%d7
 	bne.s	3f
 	moveq	#6,%d0			| SCSIWrite

@@ -37,7 +37,7 @@ if [ $WHAT = only68000 ]; then
   done
   cd floppy
   APP_ARCH=68000 ./mkapps-hda.sh build/apps ../../HD20_apps_68000.hda
-  ls -lh nugget-68k-hd.hda ../../HD20_apps_68000.hda
+  ls -lh HD00_nugget_linux_68000.hda ../../HD20_apps_68000.hda
   exit 0
 fi
 if [ $WHAT = only68020 ]; then
@@ -48,7 +48,7 @@ if [ $WHAT = only68020 ]; then
   done
   cd floppy
   APP_ARCH=68020 ./mkapps-hda.sh build/apps ../../HD20_apps_68020.hda
-  ls -lh HD00_nugget_linux_radius.hda ../../HD20_apps_68020.hda
+  ls -lh HD00_nugget_linux_68020.hda ../../HD20_apps_68020.hda
   exit 0
 fi
 if [ $WHAT = unified ]; then
@@ -265,8 +265,8 @@ else
       mk ${PFX}-hd.dsk $HDS --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
     fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
-    HDA=${RADIUS:+HD00_nugget_linux_radius.hda}
-    HDA=${HDA:-${PFX}-hd.hda}
+    HDA=${RADIUS:+HD00_nugget_linux_68020.hda}
+    HDA=${HDA:-HD00_nugget_linux_68000.hda}
     python3 -I mkhda.py ${PFX}-hd.dsk build/scsidrvr.bin $HDA
     FILES="${PFX}-hd.dsk $HDA $FILES"
   fi

@@ -349,7 +349,8 @@ static void unpack_error(const char *x)
 }
 
 /* ---- main ---- */
-#define CHUNK	(9 * 1024)	/* 18 sectors: an inner track is 12, outer 8-12 */
+#define CHUNK		(9 * 1024)	/* 18 sectors: an inner track is 12, outer 8-12 */
+#define RAW_CHUNK	(64 * 1024)	/* 128 sectors: hard disk / SCSI */
 
 static void __attribute__((noreturn)) take_over(u8 *comp, u32 comp_len);
 
@@ -377,13 +378,14 @@ static short read_at(short drive, u8 *buf, u32 off, u32 len)
 /* Read len bytes at off into buf, advancing the progress bar. */
 static void read_part(short drive, u8 *buf, u32 off, u32 len)
 {
+	u32 chunk = (s2_header.flags & S2_RAW) ? RAW_CHUNK : CHUNK;
 	u32 got = 0;
 
 	while (got < len) {
 		u32 n = len - got;
 
-		if (n > CHUNK)
-			n = CHUNK;
+		if (n > chunk)
+			n = chunk;
 		if (read_at(drive, buf + got, off + got, n) != 0)
 			halt_with(0xF0);
 		got += n;
