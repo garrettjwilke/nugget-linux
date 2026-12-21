@@ -22,13 +22,37 @@ case "$*" in
   "plus set"|"mame set"|"plus net"|set|net) WHAT=set ;;
   "plus set hd"|hd) WHAT=hd ;;
   "set hd") WHAT=sethd ;;	# (both from one build: all)
-  unified) WHAT=unified ;;	# (single auto-detecting HD00 + dual HD20 apps images)
+  68000) WHAT=only68000 ;;
+  68020) WHAT=only68020 ;;
+  unified|"unified all"|"unified 68000"|"unified 68020") WHAT=unified; APPS_TARGET="${2:-${APPS:-all}}" ;;
   all) WHAT=all ;;
-  *) echo "usage: $0 shell|set|hd|unified|all"; exit 1 ;;
+  *) echo "usage: $0 shell|set|hd|68000|68020|unified [68000|68020|all]|all"; exit 1 ;;
 esac
 if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell disk that failed stops it: make-dist.sh copied a broken one)
+if [ $WHAT = only68000 ]; then
+  echo "=== Building 68000 HD + HD20_apps_68000.hda ==="
+  DEBUG=${DEBUG:-} RADIUS= "$0" hd
+  for d in ../nugbook ../nugsurf ../nugwiki; do
+    [ -f "$d/Makefile" ] && make -C "$d" 68000 || true
+  done
+  cd floppy
+  APP_ARCH=68000 ./mkapps-hda.sh build/apps ../../HD20_apps_68000.hda
+  ls -lh nugget-68k-hd.hda ../../HD20_apps_68000.hda
+  exit 0
+fi
+if [ $WHAT = only68020 ]; then
+  echo "=== Building 68020/Radius HD + HD20_apps_68020.hda ==="
+  DEBUG=${DEBUG:-} RADIUS=1 "$0" hd
+  for d in ../nugbook ../nugsurf ../nugwiki; do
+    [ -f "$d/Makefile" ] && make -C "$d" 68020 || true
+  done
+  cd floppy
+  APP_ARCH=68020 ./mkapps-hda.sh build/apps ../../HD20_apps_68020.hda
+  ls -lh HD00_nugget_linux_radius.hda ../../HD20_apps_68020.hda
+  exit 0
+fi
 if [ $WHAT = unified ]; then
-  echo "=== Building unified HD00 (68000 + 68020/Radius 16) + dual HD20 apps images ==="
+  echo "=== Building unified HD00 (68000 + 68020/Radius 16) + apps ($APPS_TARGET) ==="
   mkdir -p floppy/build/unified
   DEBUG=${DEBUG:-} RADIUS= "$0" hd
   cp -f floppy/build/stream-hd.bin floppy/build/unified/hd-68k.bin
@@ -38,9 +62,14 @@ if [ $WHAT = unified ]; then
   cp -f floppy/build/stream-hd.bin floppy/build/unified/hd-020.bin
   cp -f floppy/build/romfs.bin floppy/build/unified/romfs-020.bin
   rm -rf floppy/build/apps-68020 && cp -a floppy/build/apps floppy/build/apps-68020
-  # Build sibling apps for both 68000 and 68020 if present in parent workspace
+  # Build sibling apps for requested target(s) if present in parent workspace
   for d in ../nugbook ../nugsurf ../nugwiki; do
-    [ -f "$d/Makefile" ] && make -C "$d" both || true
+    [ -f "$d/Makefile" ] || continue
+    case "$APPS_TARGET" in
+      68000) make -C "$d" 68000 || true ;;
+      68020) make -C "$d" 68020 || true ;;
+      all)   make -C "$d" both  || true ;;
+    esac
   done
   PY=${PY:-$PWD/.venv/bin/python}
   cd floppy
@@ -50,9 +79,16 @@ if [ $WHAT = unified ]; then
     --size $((7 * 1024 * 1024)) --volname "Nugget HD" \
     --out nugget-68k-unified-hd.dsk
   python3 -I mkhda.py nugget-68k-unified-hd.dsk build/scsidrvr.bin HD00_nugget_linux.hda
-  APP_ARCH=68000 ./mkapps-hda.sh build/apps-68000 ../../HD20_apps_68000.hda
-  APP_ARCH=68020 ./mkapps-hda.sh build/apps-68020 ../../HD20_apps_68020.hda
-  ls -lh HD00_nugget_linux.hda ../../HD20_apps_68000.hda ../../HD20_apps_68020.hda
+  OUT_LIST="HD00_nugget_linux.hda"
+  if [ "$APPS_TARGET" = 68000 ] || [ "$APPS_TARGET" = all ]; then
+    APP_ARCH=68000 ./mkapps-hda.sh build/apps-68000 ../../HD20_apps_68000.hda
+    OUT_LIST="$OUT_LIST ../../HD20_apps_68000.hda"
+  fi
+  if [ "$APPS_TARGET" = 68020 ] || [ "$APPS_TARGET" = all ]; then
+    APP_ARCH=68020 ./mkapps-hda.sh build/apps-68020 ../../HD20_apps_68020.hda
+    OUT_LIST="$OUT_LIST ../../HD20_apps_68020.hda"
+  fi
+  ls -lh $OUT_LIST
   exit 0
 fi
 NET=; [ $WHAT = shell ] || NET=1
@@ -220,10 +256,9 @@ else
     # isn't ours to pass on: its own system, booted from the desktop's
     # "Boot into DOOM"; the disk then 10 MB)
     if [ -n "$RADIUS" ]; then
-      # Radius uses dedicated HD20_apps.hda (/apps) and /wallpapers in romfs:
+      # Radius uses dedicated HD20_apps_68020.hda (/apps) and /wallpapers in romfs:
       # keep HD00 lean with just kernel + romfs.bin.
       mk ${PFX}-hd.dsk $HDS --size $((3 * 1024 * 1024)) --volname "Nugget HD"
-      ./mkapps-hda.sh build/apps ../../HD20_apps.hda
     elif [ -f ../doom/build/image.bin ]; then
       mk ${PFX}-hd.dsk $HDS --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
     else

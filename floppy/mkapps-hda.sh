@@ -11,8 +11,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_ARCH="${APP_ARCH:-68020}"
 APPS_DIR="${1:-$SCRIPT_DIR/build/apps}"
-OUT_IMG="${2:-$SCRIPT_DIR/../../HD20_apps.hda}"
+OUT_IMG="${2:-$SCRIPT_DIR/../../HD20_apps_${APP_ARCH}.hda}"
 SIZE_MB="${3:-${APPS_SIZE_MB:-64}}"
 VOLNAME="NUGAPPS"
 
