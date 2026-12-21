@@ -8305,6 +8305,18 @@ static unsigned long app_data_need(const char *path)
 	if (fd < 0)
 		return 0;
 	n = read(fd, h, sizeof(h));
+	if (n >= 24 && !memcmp(h, "NFAT", 4)) {
+		unsigned long off0 = (unsigned long)h[8] << 24 | (unsigned long)h[9] << 16 |
+				     h[10] << 8 | h[11];
+		unsigned long off2 = (unsigned long)h[16] << 24 | (unsigned long)h[17] << 16 |
+				     h[18] << 8 | h[19];
+#ifdef __mc68020__
+		unsigned long off = off2 ? off2 : off0;
+#else
+		unsigned long off = off0;
+#endif
+		n = (off && lseek(fd, off, SEEK_SET) == (off_t)off) ? read(fd, h, sizeof(h)) : 0;
+	}
 	close(fd);
 	if (n < 40 || memcmp(h, "bFLT", 4))
 		return 0;

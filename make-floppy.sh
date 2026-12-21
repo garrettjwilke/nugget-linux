@@ -1,6 +1,8 @@
 #!/bin/bash
 # Nugget Linux for the Mac Plus. The same disks boot a real Plus, MAME,
 # Snow and Mini vMac (the kernel finds out which: early.c, floppy.c).
+#   ./make-floppy.sh       -> unified HD00_nugget_linux.hda (68000 + 68020/Radius)
+#                             + unified HD20_apps.hda (NFAT universal apps) (default)
 #   ./make-floppy.sh shell -> floppy/nugget-68k-800k.dsk: one 800K floppy,
 #                             a shell and the desktop, no networking
 #   ./make-floppy.sh set   -> floppy/nugget-68k-1.dsk and -2.dsk: the
@@ -18,15 +20,15 @@
 set -e
 cd "$(dirname "$0")"
 case "$*" in
-  ""|plus|mame|shell) WHAT=shell ;;
+  ""|unified|"unified all"|"unified 68000"|"unified 68020") WHAT=unified; APPS_TARGET="${2:-${APPS:-all}}" ;;
+  plus|mame|shell) WHAT=shell ;;
   "plus set"|"mame set"|"plus net"|set|net) WHAT=set ;;
   "plus set hd"|hd) WHAT=hd ;;
   "set hd") WHAT=sethd ;;	# (both from one build: all)
   68000) WHAT=only68000 ;;
   68020) WHAT=only68020 ;;
-  unified|"unified all"|"unified 68000"|"unified 68020") WHAT=unified; APPS_TARGET="${2:-${APPS:-all}}" ;;
   all) WHAT=all ;;
-  *) echo "usage: $0 shell|set|hd|68000|68020|unified [68000|68020|all]|all"; exit 1 ;;
+  *) echo "usage: $0 [unified [68000|68020|all]|68000|68020|hd|set|shell|all]"; exit 1 ;;
 esac
 if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell disk that failed stops it: make-dist.sh copied a broken one)
 if [ $WHAT = only68000 ]; then
@@ -80,11 +82,13 @@ if [ $WHAT = unified ]; then
     --out nugget-68k-unified-hd.dsk
   python3 -I mkhda.py nugget-68k-unified-hd.dsk build/scsidrvr.bin HD00_nugget_linux.hda
   OUT_LIST="HD00_nugget_linux.hda"
-  if [ "$APPS_TARGET" = 68000 ] || [ "$APPS_TARGET" = all ]; then
+  if [ "$APPS_TARGET" = all ]; then
+    APP_ARCH=unified APPS_020_DIR=build/apps-68020 ./mkapps-hda.sh build/apps-68000 ../../HD20_apps.hda
+    OUT_LIST="$OUT_LIST ../../HD20_apps.hda"
+  elif [ "$APPS_TARGET" = 68000 ]; then
     APP_ARCH=68000 ./mkapps-hda.sh build/apps-68000 ../../HD20_apps_68000.hda
     OUT_LIST="$OUT_LIST ../../HD20_apps_68000.hda"
-  fi
-  if [ "$APPS_TARGET" = 68020 ] || [ "$APPS_TARGET" = all ]; then
+  elif [ "$APPS_TARGET" = 68020 ]; then
     APP_ARCH=68020 ./mkapps-hda.sh build/apps-68020 ../../HD20_apps_68020.hda
     OUT_LIST="$OUT_LIST ../../HD20_apps_68020.hda"
   fi
